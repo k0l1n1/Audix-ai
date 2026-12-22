@@ -1,0 +1,92 @@
+"""VoxAI FastAPI application entry point."""
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.api.routes import action_items, auth, chat, library, recordings, segments, ws
+from app.core.config import settings
+from app.core.rate_limit import RateLimitMiddleware
+from app.db.database import init_db
+from app.services.audio import AudioError
+from app.services.diarization.base import DiarizationError
+from app.services.embeddings.base import EmbeddingError
+from app.services.llm.base import LLMError
+from app.services.transcription.base import TranscriptionError
+from app.storage.base import StorageError
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger("voxai")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if settings.environment == "production" and settings.jwt_secret in {"dev-secret-change-me", "replace-with-a-long-random-string", ""}:
+        raise RuntimeError("Set a strong JWT_SECRET before running in production.")
+    init_db()
+    if not settings.openai_api_key:
+        logger.warning(
+            "OPENAI_API_KEY is not set. AI summaries, action items, translation and LLM chat are disabled. "
+            "Set OPENAI_API_KEY (and LLM_PROVIDER=openai) to enable them."
+        )
+    yield
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="VoxAI API",
+        description="Voice intelligence platform: transcription, diarization, summaries, action items and RAG chat.",
+        version="1.0.0",
+        lifespan=lifespan,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
+    )
+    app.add_middleware(RateLimitMiddleware)
+
+    prefix = settings.api_prefix
+    app.include_router(auth.router, prefix=prefix)
+    app.include_router(recordings.router, prefix=prefix)
+    app.include_router(segments.router, prefix=prefix)
+    app.include_router(action_items.router, prefix=prefix)
+    app.include_router(chat.router, prefix=prefix)
+    app.include_router(library.router, prefix=prefix)
+    app.include_router(ws.router, prefix=prefix)
+
+    @app.get(f"{prefix}/health")
+    def health() -> dict:
+        return {
+            "status": "ok",
+            "app": settings.app_name,
+            "environment": settings.environment,
+            "ai": {
+                "llm_configured": bool(settings.openai_api_key) and settings.llm_provider.lower() not in {"none", "off", ""},
+                "transcription_provider": settings.whisper_provider,
+                "diarization_provider": settings.diarization_provider,
+                "storage_backend": settings.storage_backend,
+            },
+        }
+
+    @app.exception_handler(AudioError)
+    async def _audio_error(request: Request, exc: AudioError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    for exc_type in (TranscriptionError, DiarizationError, LLMError, EmbeddingError, StorageError):
+        @app.exception_handler(exc_type)
+        async def _service_error(request: Request, exc: Exception, _type=exc_type) -> JSONResponse:  # noqa: ANN001
+            logger.warning("%s: %s", _type.__name__, exc)
+            return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    return app
+
+
+app = create_app()

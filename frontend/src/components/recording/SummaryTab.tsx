@@ -1,0 +1,126 @@
+"use client";
+
+import type { ReactNode } from "react";
+import {
+  AlertTriangle,
+  Bell,
+  FileText,
+  HelpCircle,
+  Lightbulb,
+  ListChecks,
+  Loader2,
+  RefreshCw,
+  Sparkles,
+  Tags,
+} from "lucide-react";
+import type { MeetingSummary } from "@/lib/types";
+import type { TabProps } from "./shared";
+
+type SectionKey = "topics" | "key_points" | "decisions" | "problems" | "open_questions" | "announcements";
+
+const SECTIONS: { key: SectionKey; label: string; icon: ReactNode; accent?: boolean }[] = [
+  { key: "topics", label: "Main discussion topics", icon: <Tags className="h-4 w-4" /> },
+  { key: "key_points", label: "Key points", icon: <Lightbulb className="h-4 w-4" /> },
+  { key: "decisions", label: "Important decisions", icon: <ListChecks className="h-4 w-4" />, accent: true },
+  { key: "problems", label: "Problems & concerns", icon: <AlertTriangle className="h-4 w-4" /> },
+  { key: "open_questions", label: "Unresolved questions", icon: <HelpCircle className="h-4 w-4" /> },
+  { key: "announcements", label: "Announcements", icon: <Bell className="h-4 w-4" /> },
+];
+
+function sectionItems(summary: MeetingSummary, key: SectionKey): string[] {
+  const value = summary[key];
+  return Array.isArray(value) ? value.map((item) => String(item)) : [];
+}
+
+export function SummaryTab({
+  rec,
+  onReprocess,
+  reprocessing,
+}: TabProps & { onReprocess: () => void; reprocessing: boolean }) {
+  const summary = rec.summary;
+
+  if (!summary) {
+    return (
+      <div className="card flex flex-col items-center justify-center px-6 py-14 text-center">
+        <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gold-soft text-gold-strong">
+          <Sparkles className="h-5 w-5" />
+        </span>
+        <p className="mt-4 font-medium text-ink">No AI summary yet</p>
+        <p className="mt-1 max-w-md text-sm leading-relaxed text-muted">
+          {rec.status === "completed"
+            ? "Summaries need an LLM. If the server has no LLM key configured, set OPENAI_API_KEY and LLM_PROVIDER=openai on the backend, then run the analysis again."
+            : "The summary will appear here after processing finishes."}
+        </p>
+        {rec.status === "completed" && (
+          <button type="button" className="btn btn-gold mt-5" onClick={onReprocess} disabled={reprocessing}>
+            {reprocessing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+            {reprocessing ? "Queuing…" : "Run AI analysis"}
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <section className="card overflow-hidden">
+        <div className="border-b border-line bg-gradient-to-br from-white to-gold-soft/40 px-6 py-6">
+          <p className="eyebrow inline-flex items-center gap-1.5">
+            <Sparkles className="h-3.5 w-3.5" />
+            Short summary
+          </p>
+          <p className="mt-3 text-[1.05rem] leading-relaxed text-ink">{summary.short_summary}</p>
+        </div>
+        <div className="px-6 py-6">
+          <p className="eyebrow inline-flex items-center gap-1.5">
+            <FileText className="h-3.5 w-3.5" />
+            Detailed summary
+          </p>
+          <div className="mt-3 space-y-3 text-[0.93rem] leading-relaxed text-muted">
+            {summary.detailed_summary
+              .split(/\n+/)
+              .map((para) => para.trim())
+              .filter(Boolean)
+              .map((para, index) => (
+                <p key={index}>{para}</p>
+              ))}
+          </div>
+        </div>
+      </section>
+
+      <div className="grid gap-4 md:grid-cols-2">
+        {SECTIONS.map((section) => {
+          const items = sectionItems(summary, section.key);
+          return (
+            <section
+              key={section.key}
+              className={`card p-5 ${section.accent ? "border-[#ecdfbd] bg-gradient-to-br from-white to-gold-soft/40" : ""}`}
+            >
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
+                <span className={section.accent ? "text-gold-strong" : "text-gold"}>{section.icon}</span>
+                {section.label}
+              </h3>
+              {items.length === 0 ? (
+                <p className="mt-3 text-sm italic text-faint">Nothing of this kind was found in the conversation.</p>
+              ) : (
+                <ul className="mt-3 space-y-2">
+                  {items.map((item, index) => (
+                    <li key={index} className="flex gap-2.5 text-sm leading-relaxed text-muted">
+                      <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-gold" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          );
+        })}
+      </div>
+
+      <p className="text-xs leading-relaxed text-faint">
+        Generated by an AI model from the transcript only. Check important facts against the recording before you act
+        on them.
+      </p>
+    </div>
+  );
+}

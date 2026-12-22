@@ -23,7 +23,7 @@ ARG INSTALL_AI=0
 RUN if [ "$INSTALL_AI" = "1" ]; then pip install -r requirements-ai.txt; fi
 
 # Pre-download the Whisper model into the image when AI extras are enabled.
-ARG WHISPER_MODEL=base
+ARG WHISPER_MODEL=small.en
 ENV WHISPER_MODEL=${WHISPER_MODEL}
 RUN if [ "$INSTALL_AI" = "1" ]; then python -c "from faster_whisper import WhisperModel; WhisperModel('${WHISPER_MODEL}', device='cpu', compute_type='int8')"; fi
 

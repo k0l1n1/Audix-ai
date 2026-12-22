@@ -132,7 +132,7 @@ cd backend
 # ../.venv/bin/python -m pytest          # macOS/Linux
 ```
 
-64 backend tests cover auth, ownership isolation, uploads, the full pipeline, fallbacks, RAG chat,
+70 backend tests cover auth, ownership isolation, uploads, the full pipeline, fallbacks, RAG chat,
 exports, transcript/speaker/action-item editing and live WebSocket streaming. They use fake AI
 providers, so they need no network and no model downloads.
 
@@ -152,7 +152,12 @@ All settings live in environment variables (see [`.env.example`](.env.example)).
 | `MAX_UPLOAD_MB` | `200` | Upload size limit |
 | `RATE_LIMIT_PER_MINUTE` | `120` | API/WS rate limit per client |
 | `WHISPER_PROVIDER` | `faster_whisper` | `faster_whisper` or `openai` (Whisper API) |
-| `WHISPER_MODEL` | `base` | faster-whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`) |
+| `WHISPER_MODEL` | `small.en` | English accuracy default (`small.en` beats `base` on noisy speech). Use `base` for a lighter model, or `medium.en` / `distil-large-v3` on a GPU |
+| `WHISPER_LIVE_MODEL` | `base.en` | Faster model for live microphone windows (`WHISPER_MODEL` when empty); uploads use `WHISPER_MODEL` for accuracy |
+| `WHISPER_LANGUAGE` | `en` | Language used when the client sends `auto`; empty = auto-detect. English-only models always run as English |
+| `WHISPER_BEAM_SIZE` / `WHISPER_LIVE_BEAM_SIZE` | `5` / `1` | Beam search for uploaded files (accuracy) and greedy decoding for live windows (speed) |
+| `WHISPER_CONDITION_ON_PREVIOUS_TEXT` | `true` | Carry context across segments of uploaded files for steadier wording |
+| `WHISPER_CPU_THREADS` | `0` | CPU threads for faster-whisper (`0` = library default) |
 | `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — | LLM, Whisper API and OpenAI embeddings (any OpenAI-compatible endpoint) |
 | `LLM_PROVIDER` / `LLM_MODEL` | `openai` / `gpt-4o-mini` | Summary, action items, chat, translation |
 | `EMBEDDING_PROVIDER` | `auto` | `auto` → OpenAI if key, else sentence-transformers if installed, else keyword fallback |

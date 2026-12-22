@@ -35,7 +35,7 @@ The repository contains `render.yaml` and `backend/Dockerfile`.
 1. Push this repository to GitHub.
 2. In Render: **New → Blueprint**, select the repo, apply the blueprint. It creates the
    `voxai-backend` web service from `backend/Dockerfile` with `INSTALL_AI=1` (ffmpeg +
-   faster-whisper, Whisper `base` pre-downloaded into the image) and health check `/api/health`.
+   faster-whisper, Whisper `small.en` pre-downloaded into the image) and health check `/api/health`.
 3. Fill the `sync:false` environment variables in the Render dashboard:
 
    | Variable | Value |
@@ -111,7 +111,7 @@ See `.env.example` in the repository root for every variable with defaults and c
 | Database | `DATABASE_URL` |
 | Storage | `STORAGE_BACKEND`, `UPLOAD_DIR`, `MAX_UPLOAD_MB`, `RATE_LIMIT_PER_MINUTE` |
 | Supabase | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, `SUPABASE_STORAGE_BUCKET` |
-| Speech | `WHISPER_PROVIDER`, `WHISPER_MODEL`, `WHISPER_DEVICE`, `WHISPER_COMPUTE_TYPE`, `TRANSCRIPTION_MODEL` |
+| Speech | `WHISPER_PROVIDER`, `WHISPER_MODEL`, `WHISPER_LIVE_MODEL`, `WHISPER_LANGUAGE`, `WHISPER_DEVICE`, `WHISPER_COMPUTE_TYPE`, `WHISPER_BEAM_SIZE`, `WHISPER_LIVE_BEAM_SIZE`, `WHISPER_CONDITION_ON_PREVIOUS_TEXT`, `WHISPER_CPU_THREADS`, `TRANSCRIPTION_MODEL` |
 | LLM | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `LLM_PROVIDER`, `LLM_MODEL`, `LLM_TEMPERATURE` |
 | Embeddings | `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `SENTENCE_TRANSFORMER_MODEL` |
 | Diarization | `DIARIZATION_PROVIDER`, `HUGGINGFACE_TOKEN`, `PYANNOTE_MODEL`, `MAX_SPEAKERS` |

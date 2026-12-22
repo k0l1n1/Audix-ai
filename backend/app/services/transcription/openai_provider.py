@@ -30,6 +30,8 @@ class OpenAIWhisperProvider(TranscriptionProvider):
         language: str | None = None,
         initial_prompt: str | None = None,
         translate_to_english: bool = False,
+        beam_size: int | None = None,
+        condition_on_previous_text: bool | None = None,
     ) -> TranscriptionResult:
         path = Path(audio_path)
         endpoint = "/audio/translations" if translate_to_english else "/audio/transcriptions"

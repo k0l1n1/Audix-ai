@@ -11,13 +11,49 @@ from app.services.transcription.base import (
 )
 
 
+def is_english_only_model(model_name: str) -> bool:
+    """True for English-only Whisper checkpoints (.en and distil-whisper)."""
+    name = model_name.lower()
+    return name.endswith(".en") or "distil-" in name
+
+
+def _clean_language(value: str | None) -> str:
+    cleaned = (value or "").strip().lower()
+    return "" if cleaned == "auto" else cleaned
+
+
+def resolve_language(model_name: str, requested: str | None, default_language: str | None) -> str | None:
+    """Pick the language passed to Whisper.
+
+    English-only models always run as English. Other models use the caller's choice,
+    then the configured default, then auto-detection (None).
+    """
+    if is_english_only_model(model_name):
+        return "en"
+    return _clean_language(requested) or _clean_language(default_language) or None
+
+
 class FasterWhisperProvider(TranscriptionProvider):
     name = "faster_whisper"
 
-    def __init__(self, model_name: str = "base", device: str = "auto", compute_type: str = "int8") -> None:
+    def __init__(
+        self,
+        model_name: str = "small.en",
+        device: str = "auto",
+        compute_type: str = "int8",
+        *,
+        default_language: str | None = "en",
+        beam_size: int = 5,
+        condition_on_previous_text: bool = True,
+        cpu_threads: int = 0,
+    ) -> None:
         self.model_name = model_name
         self.device = device
         self.compute_type = compute_type
+        self.default_language = default_language
+        self.beam_size = max(1, beam_size)
+        self.condition_on_previous_text = condition_on_previous_text
+        self.cpu_threads = max(0, cpu_threads)
         self._model = None
         self._lock = threading.Lock()
 
@@ -43,7 +79,12 @@ class FasterWhisperProvider(TranscriptionProvider):
                 compute_type = self.compute_type
                 if device == "cuda" and compute_type == "int8":
                     compute_type = "float16"
-                self._model = WhisperModel(self.model_name, device=device, compute_type=compute_type)
+                self._model = WhisperModel(
+                    self.model_name,
+                    device=device,
+                    compute_type=compute_type,
+                    cpu_threads=self.cpu_threads,
+                )
             return self._model
 
     def transcribe(
@@ -53,16 +94,27 @@ class FasterWhisperProvider(TranscriptionProvider):
         language: str | None = None,
         initial_prompt: str | None = None,
         translate_to_english: bool = False,
+        beam_size: int | None = None,
+        condition_on_previous_text: bool | None = None,
     ) -> TranscriptionResult:
         model = self._load()
+        resolved_language = resolve_language(self.model_name, language, self.default_language)
+        effective_beam = max(1, beam_size if beam_size is not None else self.beam_size)
+        if condition_on_previous_text is None:
+            use_previous = self.condition_on_previous_text
+        else:
+            use_previous = condition_on_previous_text
         try:
             segments_iter, info = model.transcribe(
                 audio_path,
-                language=language or None,
+                language=resolved_language,
                 task="translate" if translate_to_english else "transcribe",
-                beam_size=1,
+                beam_size=effective_beam,
                 vad_filter=True,
-                condition_on_previous_text=False,
+                # Default Whisper VAD waits 2s of silence before splitting, which clips
+                # short pauses. 0.5s keeps more speech context and improves accuracy.
+                vad_parameters={"min_silence_duration_ms": 500},
+                condition_on_previous_text=use_previous,
                 initial_prompt=initial_prompt or None,
             )
             segments: list[TranscriptSegmentData] = []
@@ -70,7 +122,7 @@ class FasterWhisperProvider(TranscriptionProvider):
                 text = (seg.text or "").strip()
                 if text:
                     segments.append(TranscriptSegmentData(start=float(seg.start), end=float(seg.end), text=text))
-            detected = getattr(info, "language", None) or language
+            detected = getattr(info, "language", None) or resolved_language or language
             duration = float(getattr(info, "duration", 0.0) or 0.0)
             return TranscriptionResult(
                 segments=segments,

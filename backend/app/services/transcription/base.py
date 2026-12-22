@@ -35,5 +35,11 @@ class TranscriptionProvider(ABC):
         language: str | None = None,
         initial_prompt: str | None = None,
         translate_to_english: bool = False,
+        beam_size: int | None = None,
+        condition_on_previous_text: bool | None = None,
     ) -> TranscriptionResult:
-        """Transcribe an audio file. `language=None` asks the model to detect the language."""
+        """Transcribe an audio file. `language=None` asks the model to detect the language.
+
+        Providers that do not use decoding options can ignore `beam_size` and
+        `condition_on_previous_text`.
+        """

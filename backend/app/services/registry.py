@@ -28,6 +28,20 @@ class Providers:
     embedder: EmbeddingProvider | None
 
 
+def _local_transcriber(
+    *, model_name: str, beam_size: int, condition_on_previous_text: bool
+) -> FasterWhisperProvider:
+    return FasterWhisperProvider(
+        model_name=model_name,
+        device=settings.whisper_device,
+        compute_type=settings.whisper_compute_type,
+        default_language=(settings.whisper_language or "").strip() or None,
+        beam_size=beam_size,
+        condition_on_previous_text=condition_on_previous_text,
+        cpu_threads=settings.whisper_cpu_threads,
+    )
+
+
 @lru_cache(maxsize=1)
 def get_transcription_provider() -> TranscriptionProvider:
     provider = settings.whisper_provider.lower()
@@ -37,10 +51,23 @@ def get_transcription_provider() -> TranscriptionProvider:
             base_url=settings.openai_base_url,
             model=settings.transcription_model,
         )
-    return FasterWhisperProvider(
+    return _local_transcriber(
         model_name=settings.whisper_model,
-        device=settings.whisper_device,
-        compute_type=settings.whisper_compute_type,
+        beam_size=settings.whisper_beam_size,
+        condition_on_previous_text=settings.whisper_condition_on_previous_text,
+    )
+
+
+@lru_cache(maxsize=1)
+def get_live_transcription_provider() -> TranscriptionProvider:
+    """Fast provider for live windows. Uploads use the more accurate get_transcription_provider()."""
+    provider = settings.whisper_provider.lower()
+    if provider == "openai":
+        return get_transcription_provider()
+    return _local_transcriber(
+        model_name=(settings.whisper_live_model or "").strip() or settings.whisper_model,
+        beam_size=settings.whisper_live_beam_size,
+        condition_on_previous_text=False,
     )
 
 
@@ -113,5 +140,11 @@ def get_providers() -> Providers:
 
 
 def reset_registry() -> None:
-    for fn in (get_transcription_provider, get_diarizer, get_llm, get_embedder):
+    for fn in (
+        get_transcription_provider,
+        get_live_transcription_provider,
+        get_diarizer,
+        get_llm,
+        get_embedder,
+    ):
         fn.cache_clear()

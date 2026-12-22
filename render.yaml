@@ -9,7 +9,7 @@ services:
     dockerContext: ./backend
     dockerBuildArgs:
       INSTALL_AI: "1"
-      WHISPER_MODEL: base
+      WHISPER_MODEL: small.en
     plan: standard
     healthCheckPath: /api/health
     autoDeploy: true
@@ -37,7 +37,9 @@ services:
       - key: WHISPER_PROVIDER
         value: faster_whisper
       - key: WHISPER_MODEL
-        value: base
+        value: small.en
+      - key: WHISPER_LANGUAGE
+        value: en
       - key: WHISPER_DEVICE
         value: cpu
       - key: WHISPER_COMPUTE_TYPE

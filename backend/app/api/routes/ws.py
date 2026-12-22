@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from array import array
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -12,7 +11,7 @@ from app.core.rate_limit import limiter
 from app.core.security import get_user_from_token
 from app.db.database import SessionLocal
 from app.services.live import LiveTranscriber, has_speech
-from app.services.registry import get_transcription_provider
+from app.services.registry import get_live_transcription_provider
 from app.services.transcription.base import TranscriptionError
 from app.core.config import settings
 
@@ -25,7 +24,7 @@ async def _process_and_send(websocket: WebSocket, live: LiveTranscriber, chunk: 
     if not has_speech(pcm):
         return
     try:
-        segments = await asyncio.to_thread(live.transcribe_chunk, pcm, start, end)
+        segments = await asyncio.to_thread(live.transcribe_chunk, pcm, start, end, final=final)
     except TranscriptionError as exc:
         await websocket.send_json({"type": "error", "message": str(exc)[:400], "recoverable": True})
         return
@@ -82,7 +81,7 @@ async def ws_transcribe(websocket: WebSocket) -> None:
     window_seconds = max(2.0, min(window_seconds, 12.0))
 
     try:
-        transcriber = get_transcription_provider()
+        transcriber = get_live_transcription_provider()
     except Exception as exc:  # noqa: BLE001
         await websocket.send_json({"type": "error", "message": f"Transcription is not available: {exc}"})
         await websocket.close(code=1011)
@@ -93,6 +92,7 @@ async def ws_transcribe(websocket: WebSocket) -> None:
         language=language,
         sample_rate=sample_rate,
         window_seconds=window_seconds,
+        beam_size=settings.whisper_live_beam_size,
     )
     await websocket.send_json(
         {
@@ -102,7 +102,11 @@ async def ws_transcribe(websocket: WebSocket) -> None:
             "overlap_seconds": live.overlap_seconds,
             "language": language,
             "provider": getattr(transcriber, "name", "unknown"),
-            "model": settings.whisper_model if getattr(transcriber, "name", "") == "faster_whisper" else settings.transcription_model,
+            "model": (
+                getattr(transcriber, "model_name", None)
+                or getattr(transcriber, "model", None)
+                or settings.transcription_model
+            ),
         }
     )
 

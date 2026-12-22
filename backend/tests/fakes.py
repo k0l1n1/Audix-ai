@@ -31,8 +31,24 @@ class FakeTranscriber(TranscriptionProvider):
         self.language = language
         self.calls: list[dict] = []
 
-    def transcribe(self, audio_path: str, *, language=None, initial_prompt=None, translate_to_english=False):
-        self.calls.append({"language": language, "translate": translate_to_english})
+    def transcribe(
+        self,
+        audio_path: str,
+        *,
+        language=None,
+        initial_prompt=None,
+        translate_to_english=False,
+        beam_size=None,
+        condition_on_previous_text=None,
+    ):
+        self.calls.append(
+            {
+                "language": language,
+                "translate": translate_to_english,
+                "beam_size": beam_size,
+                "condition_on_previous_text": condition_on_previous_text,
+            }
+        )
         return TranscriptionResult(
             segments=[TranscriptSegmentData(s.start, s.end, s.text) for s in self.segments],
             language=self.language,

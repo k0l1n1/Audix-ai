@@ -1,0 +1,884 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import {
+  AudioLines,
+  Circle,
+  Languages,
+  Loader2,
+  Mic,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Square,
+  Users,
+} from "lucide-react";
+import { AppShell } from "@/components/AppShell";
+import { Notice } from "@/components/Notice";
+import { PageHeader } from "@/components/PageHeader";
+import { Waveform } from "@/components/Waveform";
+import { ApiError, WS_URL, api, tokenStore } from "@/lib/api";
+import { LANGUAGES, TARGET_LANGUAGES, formatClock, languageLabel } from "@/lib/format";
+import { LiveCapture } from "@/lib/liveCapture";
+import type { Health, LiveSegment } from "@/lib/types";
+
+type Phase = "idle" | "starting" | "recording" | "paused" | "stopping" | "uploading" | "error";
+type WsStatus = "closed" | "connecting" | "open" | "reconnecting";
+
+const BARS = 48;
+const IDLE_LEVELS = Array.from({ length: BARS }, () => 0.06);
+
+function micErrorText(err: unknown): string {
+  const name = err instanceof DOMException ? err.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    return "Microphone permission was blocked. Allow microphone access in your browser settings and try again.";
+  }
+  if (name === "NotFoundError" || name === "OverconstrainedError") {
+    return "No microphone was found. Connect a microphone and refresh the device list.";
+  }
+  if (name === "NotReadableError" || name === "AbortError") {
+    return "The microphone is busy in another app or could not be opened. Close it and try again.";
+  }
+  return err instanceof Error ? err.message : "Could not start the microphone.";
+}
+
+function newId(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+export default function LivePage() {
+  return (
+    <AppShell>
+      <LiveRecorder />
+    </AppShell>
+  );
+}
+
+function LiveRecorder() {
+  const router = useRouter();
+
+  // UI state
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [wsStatus, setWsStatus] = useState<WsStatus>("closed");
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [deviceId, setDeviceId] = useState("");
+  const [micLabel, setMicLabel] = useState<string>("");
+  const [language, setLanguage] = useState("auto");
+  const [targetLanguage, setTargetLanguage] = useState("");
+  const [title, setTitle] = useState("");
+  const [detectedLanguage, setDetectedLanguage] = useState<string | null>(null);
+  const [segments, setSegments] = useState<LiveSegment[]>([]);
+  const [levels, setLevels] = useState<number[]>(IDLE_LEVELS);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
+  const [health, setHealth] = useState<Health | null>(null);
+
+  // Refs for async callbacks
+  const captureRef = useRef<LiveCapture | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const phaseRef = useRef<Phase>("idle");
+  const activeRef = useRef(false);
+  const stoppingRef = useRef(false);
+  const langRef = useRef(language);
+  const levelsRef = useRef<number[]>(IDLE_LEVELS);
+  const lastLevelAtRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
+  const startTsRef = useRef(0);
+  const accumulatedRef = useRef(0);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectAttemptsRef = useRef(0);
+  const finalizeResolverRef = useRef<(() => void) | null>(null);
+  const lastWsErrorRef = useRef<string>("");
+  const recordedBlobRef = useRef<Blob | null>(null);
+  const startedAtRef = useRef<Date | null>(null);
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+  useEffect(() => {
+    langRef.current = language;
+  }, [language]);
+
+  const active = phase === "recording" || phase === "paused" || phase === "starting" || phase === "stopping" || phase === "uploading";
+  useEffect(() => {
+    activeRef.current = active;
+  }, [active]);
+
+  // Backend capabilities (for the speaker detection indicator).
+  useEffect(() => {
+    api
+      .health()
+      .then(setHealth)
+      .catch(() => undefined);
+    LiveCapture.listMicrophones()
+      .then((list) => setDevices(list))
+      .catch(() => undefined);
+  }, []);
+
+  // Keep the transcript scrolled to the newest segment.
+  useEffect(() => {
+    transcriptEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [segments]);
+
+  // Warn before leaving while recording.
+  useEffect(() => {
+    if (phase !== "recording" && phase !== "paused") return;
+    const handler = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [phase]);
+
+  const stopTimerInterval = () => {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  const runTimer = () => {
+    stopTimerInterval();
+    startTsRef.current = performance.now();
+    timerRef.current = window.setInterval(() => {
+      setElapsedMs(accumulatedRef.current + (performance.now() - startTsRef.current));
+    }, 100);
+  };
+
+  const holdTimer = () => {
+    accumulatedRef.current += performance.now() - startTsRef.current;
+    stopTimerInterval();
+    setElapsedMs(accumulatedRef.current);
+  };
+
+  const closeSocket = () => {
+    const ws = wsRef.current;
+    wsRef.current = null;
+    if (ws) {
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      try {
+        ws.close();
+      } catch {
+        // already closed
+      }
+    }
+    setWsStatus("closed");
+  };
+
+  const handleSocketEvent = useCallback((event: Record<string, unknown>) => {
+    const type = event.type as string;
+    if (type === "ready") {
+      setWsStatus("open");
+    } else if (type === "segment") {
+      const text = String(event.text || "").trim();
+      if (!text) return;
+      setSegments((prev) => [
+        ...prev,
+        {
+          id: newId(),
+          start: Number(event.start ?? 0),
+          end: Number(event.end ?? 0),
+          text,
+          language: (event.language as string | null) ?? null,
+          final: Boolean(event.final),
+        },
+      ]);
+    } else if (type === "language") {
+      const detected = event.language as string | null;
+      if (detected) setDetectedLanguage(detected);
+    } else if (type === "error") {
+      const message = String(event.message || "Live transcription reported an error.");
+      lastWsErrorRef.current = message;
+      setWarning(message);
+    } else if (type === "done") {
+      const resolve = finalizeResolverRef.current;
+      finalizeResolverRef.current = null;
+      resolve?.();
+    }
+  }, []);
+
+  const connectSocket = useCallback(
+    (langCode: string) => {
+      const token = tokenStore.get();
+      if (!token) {
+        setError("Your session expired. Sign in again to record.");
+        return;
+      }
+      const url = `${WS_URL}/api/ws/transcribe?token=${encodeURIComponent(token)}&language=${encodeURIComponent(
+        langCode,
+      )}&sample_rate=16000&window_seconds=4`;
+      setWsStatus("connecting");
+      const ws = new WebSocket(url);
+      ws.binaryType = "arraybuffer";
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (wsRef.current !== ws) return;
+        reconnectAttemptsRef.current = 0;
+        setWsStatus("open");
+      };
+      ws.onmessage = (message) => {
+        if (wsRef.current !== ws) return;
+        try {
+          handleSocketEvent(JSON.parse(String(message.data)) as Record<string, unknown>);
+        } catch {
+          // Ignore malformed frames.
+        }
+      };
+      ws.onclose = (closeEvent) => {
+        if (wsRef.current !== ws) return;
+        wsRef.current = null;
+        reconnectAttemptsRef.current = 0;
+        const resolve = finalizeResolverRef.current;
+        finalizeResolverRef.current = null;
+        resolve?.();
+
+        if (stoppingRef.current || !activeRef.current) {
+          setWsStatus("closed");
+          return;
+        }
+        if (closeEvent.code === 4401) {
+          setWsStatus("closed");
+          setError("Your session expired. Sign in again to record.");
+          void abortRecording();
+          return;
+        }
+        if (closeEvent.code === 4429) {
+          setWsStatus("closed");
+          setError("Live transcription hit the rate limit. Wait a minute and try again.");
+          void abortRecording();
+          return;
+        }
+        if (closeEvent.code === 1011) {
+          setWsStatus("closed");
+          setWarning(lastWsErrorRef.current || "Live transcription is not available on the server.");
+          void abortRecording();
+          return;
+        }
+        // Unexpected drop: reconnect with a short backoff while capture keeps running.
+        setWsStatus("reconnecting");
+        const attempt = reconnectAttemptsRef.current + 1;
+        reconnectAttemptsRef.current = attempt;
+        reconnectTimerRef.current = window.setTimeout(
+          () => {
+            if (activeRef.current && !stoppingRef.current) connectSocket(langRef.current);
+          },
+          Math.min(1200 * attempt, 5000),
+        );
+      };
+      ws.onerror = () => {
+        // onclose always follows and handles recovery.
+      };
+    },
+    [handleSocketEvent],
+  );
+
+  const handleLevel = useCallback((level: number) => {
+    const now = performance.now();
+    if (now - lastLevelAtRef.current < 55) return;
+    lastLevelAtRef.current = now;
+    const next = levelsRef.current.slice(1);
+    next.push(level);
+    levelsRef.current = next;
+    setLevels(next);
+  }, []);
+
+  const resetLevels = () => {
+    levelsRef.current = IDLE_LEVELS;
+    setLevels(IDLE_LEVELS);
+  };
+
+  const refreshDevices = useCallback(async () => {
+    try {
+      const list = await LiveCapture.listMicrophones();
+      setDevices(list);
+    } catch {
+      // Permission may not be granted yet.
+    }
+  }, []);
+
+  const abortRecording = useCallback(async () => {
+    stoppingRef.current = true;
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    stopTimerInterval();
+    closeSocket();
+    const capture = captureRef.current;
+    captureRef.current = null;
+    if (capture) {
+      try {
+        await capture.cancel();
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+    resetLevels();
+    activeRef.current = false;
+    setPhase("error");
+  }, []);
+
+  const start = async () => {
+    setError(null);
+    setWarning(null);
+    if (!LiveCapture.isSupported()) {
+      setError("This browser cannot capture microphone audio. Use a recent Chrome, Edge or Firefox on HTTPS or localhost.");
+      return;
+    }
+    setPhase("starting");
+    stoppingRef.current = false;
+    lastWsErrorRef.current = "";
+    recordedBlobRef.current = null;
+    setSegments([]);
+    setDetectedLanguage(null);
+    setElapsedMs(0);
+    setWarning(null);
+    accumulatedRef.current = 0;
+    resetLevels();
+
+    const capture = new LiveCapture({
+      deviceId: deviceId || undefined,
+      onPcm: (pcm) => {
+        const ws = wsRef.current;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(pcm.buffer as ArrayBuffer);
+        }
+      },
+      onLevel: handleLevel,
+      onRecorderError: (message) => setWarning(message),
+    });
+
+    try {
+      await capture.start();
+    } catch (err) {
+      setPhase("idle");
+      setError(micErrorText(err));
+      return;
+    }
+    captureRef.current = capture;
+    setMicLabel(capture.mimeType);
+    startedAtRef.current = new Date();
+    activeRef.current = true;
+    void refreshDevices();
+
+    reconnectAttemptsRef.current = 0;
+    connectSocket(language);
+    runTimer();
+    setPhase("recording");
+  };
+
+  const pause = () => {
+    if (phase !== "recording") return;
+    captureRef.current?.pause();
+    holdTimer();
+    resetLevels();
+    setPhase("paused");
+  };
+
+  const resume = () => {
+    if (phase !== "paused") return;
+    captureRef.current?.resume();
+    runTimer();
+    setPhase("recording");
+  };
+
+  const uploadBlob = async (blob: Blob) => {
+    setPhase("uploading");
+    setError(null);
+    const startedAt = startedAtRef.current || new Date();
+    const defaultTitle = `Live recording · ${startedAt.toLocaleString(undefined, {
+      day: "numeric",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    })}`;
+    const stamp = startedAt.toISOString().replace(/[:.]/g, "-");
+    let ext = "webm";
+    if (blob.type.includes("mp4")) ext = "m4a";
+    else if (blob.type.includes("ogg")) ext = "ogg";
+    const file = new File([blob], `live-${stamp}.${ext}`, { type: blob.type || "audio/webm" });
+    try {
+      const recording = await api.uploadRecording({
+        file,
+        title: title.trim() || defaultTitle,
+        language: language === "auto" ? undefined : language,
+        targetLanguage: targetLanguage || undefined,
+      });
+      resetSession();
+      router.push(`/recordings/${recording.id}`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Upload failed. Check your connection and try again.");
+      setPhase("error");
+    }
+  };
+
+  const stop = async () => {
+    if (phase !== "recording" && phase !== "paused") return;
+    stoppingRef.current = true;
+    setPhase("stopping");
+    if (phase === "recording") holdTimer();
+    else stopTimerInterval();
+    resetLevels();
+
+    // Ask the server to flush the final audio window (best effort, max 3.5s).
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          finalizeResolverRef.current = null;
+          resolve();
+        };
+        finalizeResolverRef.current = finish;
+        try {
+          ws.send(JSON.stringify({ type: "finalize" }));
+        } catch {
+          finish();
+        }
+        window.setTimeout(finish, 3500);
+      });
+    }
+    closeSocket();
+
+    const capture = captureRef.current;
+    captureRef.current = null;
+    let blob: Blob | null = null;
+    if (capture) {
+      try {
+        blob = await capture.stop();
+      } catch {
+        blob = null;
+      }
+    }
+    activeRef.current = false;
+    if (!blob || blob.size === 0) {
+      setError("No audio was captured. Check your microphone and try again.");
+      setPhase("error");
+      return;
+    }
+    recordedBlobRef.current = blob;
+    await uploadBlob(blob);
+  };
+
+  const resetSession = () => {
+    stoppingRef.current = false;
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    stopTimerInterval();
+    closeSocket();
+    captureRef.current = null;
+    recordedBlobRef.current = null;
+    accumulatedRef.current = 0;
+    setElapsedMs(0);
+    setSegments([]);
+    setDetectedLanguage(null);
+    setError(null);
+    setWarning(null);
+    resetLevels();
+    setPhase("idle");
+  };
+
+  const discard = () => {
+    void abortRecording().then(() => {
+      setError(null);
+      setPhase("idle");
+    });
+  };
+
+  // Cleanup on leave.
+  useEffect(() => {
+    return () => {
+      stoppingRef.current = true;
+      activeRef.current = false;
+      if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
+      if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      const ws = wsRef.current;
+      wsRef.current = null;
+      try {
+        ws?.close();
+      } catch {
+        // ignore
+      }
+      void captureRef.current?.cancel();
+    };
+  }, []);
+
+  const elapsedSeconds = elapsedMs / 1000;
+  const busy = phase === "starting" || phase === "stopping" || phase === "uploading";
+
+  const statusText = useMemo(() => {
+    switch (phase) {
+      case "starting":
+        return "Opening microphone…";
+      case "recording":
+        return "Recording";
+      case "paused":
+        return "Paused";
+      case "stopping":
+        return "Finishing transcript…";
+      case "uploading":
+        return "Uploading for analysis…";
+      case "error":
+        return "Not recording";
+      default:
+        return "Ready to record";
+    }
+  }, [phase]);
+
+  const wsLabel: Record<WsStatus, string> = {
+    closed: "Offline",
+    connecting: "Connecting…",
+    open: "Live",
+    reconnecting: "Reconnecting…",
+  };
+
+  const diarizationNote =
+    health && health.ai.diarization_provider.toLowerCase() !== "never"
+      ? health.ai.diarization_provider.toLowerCase() === "pyannote"
+        ? "Speaker detection: runs after you stop"
+        : "Speaker detection: single speaker (pyannote not configured)"
+      : "Speaker detection: runs after you stop";
+
+  const languageDisplay =
+    language !== "auto"
+      ? languageLabel(language)
+      : detectedLanguage
+        ? `${languageLabel(detectedLanguage)} (detected)`
+        : "Detecting language…";
+
+  return (
+    <>
+      <PageHeader
+        eyebrow="Live session"
+        title="Capture a conversation"
+        subtitle="VoxAI listens in short overlapping windows, writes the transcript as you speak, then runs speaker detection, summaries and action items when you stop."
+        actions={
+          <span className="chip chip-gold">
+            <Circle className={`h-2 w-2 fill-current ${phase === "recording" ? "animate-pulse-dot" : ""}`} />
+            {statusText}
+          </span>
+        }
+      />
+
+      {phase === "recording" || phase === "paused" ? (
+        <Notice tone="warning" className="mb-5">
+          <span className="font-semibold">Recording in progress.</span> Make sure everyone in the conversation knows
+          it is being recorded. Pausing stops both transcription and audio capture.
+        </Notice>
+      ) : (
+        <Notice tone="info" className="mb-5">
+          VoxAI shows a clear recording indicator whenever the microphone is on. Record only with the consent of all
+          participants.
+        </Notice>
+      )}
+
+      <div className="grid gap-5 lg:grid-cols-[1.05fr_0.95fr]">
+        {/* Capture card */}
+        <section className="card flex flex-col p-6">
+          <div className="flex items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2 text-sm font-medium text-ink">
+              <AudioLines className="h-4 w-4 text-gold" />
+              {statusText}
+            </span>
+            <span
+              className={`chip ${wsStatus === "open" ? "chip-gold" : wsStatus === "reconnecting" ? "border-[#f0d3cc] text-danger" : ""}`}
+              title="Live transcription connection"
+            >
+              {wsStatus === "connecting" || wsStatus === "reconnecting" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <span className={`h-1.5 w-1.5 rounded-full ${wsStatus === "open" ? "bg-gold" : "bg-faint"}`} />
+              )}
+              {wsLabel[wsStatus]}
+            </span>
+          </div>
+
+          <div className="mt-6">
+            <Waveform levels={levels} active={phase === "recording"} bars={BARS} />
+          </div>
+
+          <div className="mt-5 text-center">
+            <p className="font-display text-6xl leading-none tracking-tight tabular-nums text-ink" aria-live="off">
+              {formatClock(elapsedSeconds)}
+            </p>
+            <p className="mt-3 truncate text-xs text-muted">
+              {micLabel ? `Microphone: ${micLabel}` : "Microphone is off"}
+              <span className="mx-2 text-faint">·</span>
+              <Users className="mr-1 inline h-3 w-3 text-faint" />
+              {diarizationNote}
+            </p>
+          </div>
+
+          <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5">
+            {(phase === "idle" || phase === "error") && (
+              <button type="button" className="btn btn-gold px-7 py-3 text-[0.95rem]" onClick={() => void start()}>
+                <Mic className="h-4 w-4" />
+                Start recording
+              </button>
+            )}
+            {phase === "recording" && (
+              <>
+                <button type="button" className="btn btn-ghost px-5 py-3" onClick={pause}>
+                  <Pause className="h-4 w-4" />
+                  Pause
+                </button>
+                <button type="button" className="btn btn-primary px-6 py-3" onClick={() => void stop()}>
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                  Stop &amp; analyse
+                </button>
+              </>
+            )}
+            {phase === "paused" && (
+              <>
+                <button type="button" className="btn btn-gold px-5 py-3" onClick={resume}>
+                  <Play className="h-4 w-4" />
+                  Resume
+                </button>
+                <button type="button" className="btn btn-primary px-6 py-3" onClick={() => void stop()}>
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                  Stop &amp; analyse
+                </button>
+              </>
+            )}
+            {phase === "starting" && (
+              <button type="button" className="btn btn-gold px-7 py-3 text-[0.95rem]" disabled>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Opening microphone…
+              </button>
+            )}
+            {phase === "stopping" && (
+              <button type="button" className="btn btn-primary px-7 py-3" disabled>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Finishing transcript…
+              </button>
+            )}
+            {phase === "uploading" && (
+              <button type="button" className="btn btn-gold px-7 py-3" disabled>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Uploading for analysis…
+              </button>
+            )}
+          </div>
+
+          {error && (
+            <Notice
+              tone="error"
+              className="mt-5"
+              action={
+                <span className="flex gap-1.5">
+                  {recordedBlobRef.current && (
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => recordedBlobRef.current && void uploadBlob(recordedBlobRef.current)}>
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Retry upload
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={resetSession}>
+                    Reset
+                  </button>
+                </span>
+              }
+            >
+              {error}
+            </Notice>
+          )}
+          {warning && (
+            <Notice
+              tone="warning"
+              className="mt-5"
+              action={
+                (phase === "idle" || phase === "error") && (
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setWarning(null)}>
+                    Dismiss
+                  </button>
+                )
+              }
+            >
+              {warning}
+            </Notice>
+          )}
+
+          {phase === "error" && recordedBlobRef.current && !error && (
+            <div className="mt-4 flex justify-center">
+              <button type="button" className="btn btn-gold" onClick={discard}>
+                Discard session
+              </button>
+            </div>
+          )}
+
+          <div className="mt-7 grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
+            <div>
+              <label className="label" htmlFor="live-mic">
+                Microphone
+              </label>
+              <div className="flex gap-2">
+                <select
+                  id="live-mic"
+                  className="input min-w-0 flex-1"
+                  value={deviceId}
+                  onChange={(e) => setDeviceId(e.target.value)}
+                  disabled={active}
+                >
+                  <option value="">Default microphone</option>
+                  {devices.map((device, index) => (
+                    <option key={device.deviceId || index} value={device.deviceId}>
+                      {device.label || `Microphone ${index + 1}`}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon shrink-0"
+                  onClick={() => void refreshDevices()}
+                  disabled={active}
+                  aria-label="Refresh microphone list"
+                  title="Refresh microphone list"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="label" htmlFor="live-language">
+                Spoken language
+              </label>
+              <select
+                id="live-language"
+                className="input"
+                value={language}
+                onChange={(e) => setLanguage(e.target.value)}
+                disabled={active}
+              >
+                {LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </section>
+
+        {/* Live transcript card */}
+        <section className="card flex min-h-[420px] flex-col p-6">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="section-title text-xl">Live transcript</h2>
+              <p className="mt-1 text-xs text-muted">
+                {segments.length} segment{segments.length === 1 ? "" : "s"}
+              </p>
+            </div>
+            <span className="chip">
+              <Languages className="h-3 w-3" />
+              {languageDisplay}
+            </span>
+          </div>
+
+          <div className="scroll-slim mt-4 max-h-[430px] min-h-[260px] flex-1 space-y-1.5 overflow-y-auto pr-1">
+            {segments.length === 0 ? (
+              <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-paper px-6 text-center">
+                <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gold-soft text-gold-strong">
+                  <AudioLines className="h-5 w-5" />
+                </span>
+                <p className="mt-3 text-sm font-medium text-ink">
+                  {phase === "recording" ? "Listening…" : "Your transcript will appear here"}
+                </p>
+                <p className="mt-1 max-w-xs text-xs leading-relaxed text-muted">
+                  {phase === "recording"
+                    ? "Speak naturally. The first words appear after a few seconds."
+                    : "Press Start recording and speak. Segments appear in real time with timestamps."}
+                </p>
+                {phase === "recording" && (
+                  <span className="mt-4 flex items-center gap-1">
+                    {[0, 1, 2].map((i) => (
+                      <span
+                        key={i}
+                        className="h-1.5 w-1.5 rounded-full bg-gold animate-pulse-dot"
+                        style={{ animationDelay: `${i * 0.18}s` }}
+                      />
+                    ))}
+                  </span>
+                )}
+              </div>
+            ) : (
+              segments.map((segment) => (
+                <div key={segment.id} className="animate-rise flex items-start gap-3 rounded-xl px-2.5 py-2 hover:bg-paper">
+                  <span className="mt-0.5 shrink-0 rounded-md bg-gold-soft px-1.5 py-0.5 text-[0.7rem] font-medium tabular-nums text-gold-strong">
+                    {formatClock(segment.start)}
+                  </span>
+                  <p className="text-sm leading-relaxed text-ink">{segment.text}</p>
+                </div>
+              ))
+            )}
+            <div ref={transcriptEndRef} />
+          </div>
+
+          {phase === "paused" && (
+            <p className="mt-3 rounded-xl bg-mist px-3 py-2 text-xs text-muted">Paused — nothing is being transcribed.</p>
+          )}
+          <p className="mt-3 text-[0.7rem] leading-relaxed text-faint">
+            Live text is produced in ~4 second windows with overlap, so wording may be refined. When you stop, VoxAI
+            runs the full pipeline on the complete recording.
+          </p>
+        </section>
+      </div>
+
+      {/* Session options */}
+      <section className="card mt-5 p-5">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label className="label" htmlFor="live-title">
+              Recording title
+            </label>
+            <input
+              id="live-title"
+              className="input"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Leave empty for an automatic title"
+              maxLength={300}
+              disabled={active}
+            />
+          </div>
+          <div>
+            <label className="label" htmlFor="live-target">
+              Translate transcript after recording
+            </label>
+            <select
+              id="live-target"
+              className="input"
+              value={targetLanguage}
+              onChange={(e) => setTargetLanguage(e.target.value)}
+              disabled={active}
+            >
+              <option value="">No translation</option>
+              {TARGET_LANGUAGES.map((lang) => (
+                <option key={lang} value={lang}>
+                  {lang}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <p className="mt-4 text-xs leading-relaxed text-muted">
+          On stop, the audio is uploaded privately and processed: speech recognition, speaker diarization, optional
+          translation, AI summary, action items and semantic indexing. You will land on the recording page to follow
+          progress.
+        </p>
+      </section>
+    </>
+  );
+}

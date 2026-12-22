@@ -1,0 +1,87 @@
+"""Audio validation and ffmpeg helpers."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+from app.core.config import settings
+
+ALLOWED_MIME_PREFIXES = ("audio/", "video/webm", "video/mp4", "video/ogg", "application/ogg")
+
+
+class AudioError(ValueError):
+    pass
+
+
+def validate_upload(filename: str, content_type: str | None, size_bytes: int) -> None:
+    if size_bytes <= 0:
+        raise AudioError("The file is empty.")
+    if size_bytes > settings.max_upload_bytes:
+        raise AudioError(f"File is too large. Maximum size is {settings.max_upload_mb} MB.")
+    ext = Path(filename or "").suffix.lower().lstrip(".")
+    if ext not in settings.allowed_extension_set:
+        allowed = ", ".join(sorted(settings.allowed_extension_set))
+        raise AudioError(f"Unsupported file type '.{ext}'. Allowed types: {allowed}.")
+    if content_type and not (
+        content_type.startswith(ALLOWED_MIME_PREFIXES) or content_type == "application/octet-stream"
+    ):
+        raise AudioError(f"Unsupported content type '{content_type}'.")
+
+
+def _run(cmd: list[str], timeout: int = 600) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def probe_duration(path: str | Path) -> float:
+    """Return duration in seconds using ffprobe. Falls back to 0.0 when unavailable."""
+    if not shutil.which(settings.ffprobe_bin):
+        return 0.0
+    result = _run(
+        [
+            settings.ffprobe_bin,
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "json",
+            str(path),
+        ],
+        timeout=60,
+    )
+    if result.returncode != 0:
+        return 0.0
+    try:
+        data = json.loads(result.stdout or "{}")
+        return round(float(data.get("format", {}).get("duration", 0.0)), 3)
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def convert_to_wav(src: str | Path, dst: str | Path, sample_rate: int = 16000) -> Path:
+    """Convert any input to mono 16 kHz PCM WAV for speech models."""
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if not shutil.which(settings.ffmpeg_bin):
+        raise AudioError("ffmpeg is not installed on the server.")
+    result = _run(
+        [
+            settings.ffmpeg_bin,
+            "-y",
+            "-i",
+            str(src),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            str(sample_rate),
+            "-c:a",
+            "pcm_s16le",
+            str(dst),
+        ]
+    )
+    if result.returncode != 0 or not dst.exists():
+        raise AudioError(f"Could not decode audio file: {result.stderr[-300:]}")
+    return dst

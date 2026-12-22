@@ -1,0 +1,327 @@
+"""Processing pipeline: audio -> transcript -> speakers -> translation -> AI analysis -> embeddings."""
+from __future__ import annotations
+
+import logging
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from sqlalchemy import delete
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.db.database import SessionLocal
+from app.db.models import (
+    ActionItem,
+    MeetingSummary,
+    Recording,
+    Speaker,
+    TranscriptSegment,
+)
+from app.services.analysis import analyze_transcript, transcript_for_analysis
+from app.services.audio import AudioError, convert_to_wav, probe_duration
+from app.services.diarization.base import DiarizationTurn, SpeakerDiarizationProvider, assign_speakers
+from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
+from app.services.formatting import format_timestamp, same_language
+from app.services.llm.base import LLMError, LLMProvider
+from app.services.registry import get_providers
+from app.services.transcription.base import TranscriptionError, TranscriptionProvider
+from app.services.translation import translate_texts
+from app.storage.base import StorageBackend, StorageError, get_storage
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_TITLE = "Untitled recording"
+EMBED_BATCH = 64
+
+
+class PipelineError(RuntimeError):
+    pass
+
+
+@dataclass
+class PipelineDeps:
+    transcriber: TranscriptionProvider
+    diarizer: SpeakerDiarizationProvider
+    llm: LLMProvider | None
+    embedder: EmbeddingProvider | None
+    storage: StorageBackend
+
+    @classmethod
+    def from_settings(cls) -> "PipelineDeps":
+        providers = get_providers()
+        return cls(
+            transcriber=providers.transcriber,
+            diarizer=providers.diarizer,
+            llm=providers.llm,
+            embedder=providers.embedder,
+            storage=get_storage(),
+        )
+
+
+def _set_progress(db: Session, rec: Recording, progress: int) -> None:
+    rec.progress = progress
+    db.commit()
+
+
+def _embed_segments(segments: list[TranscriptSegment], embedder: EmbeddingProvider | None) -> None:
+    if embedder is None or not segments:
+        return
+    texts = [seg.original_text for seg in segments]
+    try:
+        for start in range(0, len(texts), EMBED_BATCH):
+            vectors = embedder.embed(texts[start : start + EMBED_BATCH])
+            for seg, vector in zip(segments[start : start + EMBED_BATCH], vectors):
+                seg.embedding = vector
+    except EmbeddingError as exc:
+        logger.warning("Embedding generation failed; chat will use keyword search: %s", exc)
+        for seg in segments:
+            seg.embedding = None
+
+
+def _apply_analysis(db: Session, rec: Recording, analysis, speakers: dict[str, str]) -> None:
+    summary = db.scalars(select_summary(rec.id)).first()
+    if summary is None:
+        summary = MeetingSummary(recording_id=rec.id)
+        db.add(summary)
+    summary.short_summary = analysis.short_summary
+    summary.detailed_summary = analysis.detailed_summary
+    summary.topics = analysis.topics
+    summary.decisions = analysis.decisions
+    summary.key_points = analysis.key_points
+    summary.problems = analysis.problems
+    summary.open_questions = analysis.open_questions
+    summary.announcements = analysis.announcements
+
+    # Replace auto-extracted action items on (re)processing.
+    db.execute(delete(ActionItem).where(ActionItem.recording_id == rec.id))
+    max_time = max((s.end_time for s in rec.segments), default=None)
+    for item in analysis.action_items:
+        stamp = item.source_timestamp
+        if stamp is not None and max_time is not None and stamp > max_time:
+            stamp = None
+        db.add(
+            ActionItem(
+                recording_id=rec.id,
+                title=item.title[:300],
+                description=item.description,
+                assigned_to=item.assigned_to,
+                deadline=item.deadline,
+                priority=item.priority,
+                status="pending",
+                source_timestamp=stamp,
+            )
+        )
+    if analysis.suggested_title and (not rec.title or rec.title == DEFAULT_TITLE):
+        rec.title = analysis.suggested_title[:300]
+    if analysis.category:
+        rec.category = analysis.category
+
+
+def select_summary(recording_id: str):
+    from sqlalchemy import select
+
+    return select(MeetingSummary).where(MeetingSummary.recording_id == recording_id)
+
+
+def run_pipeline(
+    recording_id: str,
+    *,
+    db_factory: sessionmaker | None = None,
+    deps: PipelineDeps | None = None,
+    translate: bool = True,
+    analyze: bool = True,
+) -> None:
+    """Process one recording end-to-end. Safe to run in a background thread."""
+    db_factory = db_factory or SessionLocal
+    deps = deps or PipelineDeps.from_settings()
+
+    with db_factory() as db:
+        rec = db.get(Recording, recording_id)
+        if rec is None:
+            logger.warning("Recording %s not found, skipping pipeline", recording_id)
+            return
+    try:
+        _process(recording_id, db_factory, deps, translate=translate, analyze=analyze)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Pipeline failed for recording %s", recording_id)
+        with db_factory() as db:
+            rec = db.get(Recording, recording_id)
+            if rec is not None:
+                rec.status = "failed"
+                rec.error = str(exc)[:1500] or exc.__class__.__name__
+                rec.progress = 0
+                db.commit()
+
+
+def _process(recording_id: str, db_factory: sessionmaker, deps: PipelineDeps, *, translate: bool, analyze: bool) -> None:
+    with db_factory() as db:
+        rec = db.get(Recording, recording_id)
+        if rec is None:
+            return
+        rec.status = "processing"
+        rec.progress = 5
+        rec.error = None
+        db.commit()
+
+        warnings: list[str] = []
+
+        try:
+            audio_ctx = deps.storage.local_path(rec.audio_url)
+        except (StorageError, Exception) as exc:  # noqa: BLE001
+            raise PipelineError(f"Audio file is not available: {exc}") from exc
+
+        with audio_ctx as audio_file, tempfile.TemporaryDirectory(prefix="voxai_") as tmp:
+            try:
+                wav_path = convert_to_wav(audio_file, Path(tmp) / "audio.wav")
+            except AudioError as exc:
+                raise PipelineError(str(exc)) from exc
+
+            probed = probe_duration(wav_path)
+            if probed > 0:
+                rec.duration = probed
+
+            # --- Speech recognition (auto language detection) ---
+            try:
+                transcription = deps.transcriber.transcribe(str(wav_path), language=rec.language or None)
+            except TranscriptionError as exc:
+                raise PipelineError(str(exc)) from exc
+            if transcription.language:
+                rec.language = transcription.language.lower()[:16]
+            if transcription.duration > 0:
+                rec.duration = transcription.duration
+            if not transcription.segments:
+                raise PipelineError("No speech was detected in this audio.")
+            _set_progress(db, rec, 35)
+
+            # --- Speaker diarization (fallback to one speaker on failure) ---
+            turns = []
+            try:
+                turns = deps.diarizer.diarize(str(wav_path))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Diarization failed for %s: %s", recording_id, exc)
+                warnings.append(f"Speaker detection was skipped: {exc}")
+            _set_progress(db, rec, 50)
+
+            # --- Persist speakers + segments (replace old ones on reprocess) ---
+            db.execute(delete(TranscriptSegment).where(TranscriptSegment.recording_id == rec.id))
+            db.execute(delete(Speaker).where(Speaker.recording_id == rec.id))
+            db.flush()
+
+            # Normalise provider labels (e.g. SPEAKER_00) to Speaker 1..N by first appearance.
+            label_map: dict[str, str] = {}
+            normalized: list[DiarizationTurn] = []
+            for turn in turns:
+                if turn.speaker not in label_map:
+                    label_map[turn.speaker] = f"Speaker {len(label_map) + 1}"
+                normalized.append(
+                    DiarizationTurn(start=turn.start, end=turn.end, speaker=label_map[turn.speaker])
+                )
+            turns = normalized
+            labels: list[str] = []
+            for turn in turns:
+                if turn.speaker not in labels:
+                    labels.append(turn.speaker)
+            if not labels:
+                labels = ["Speaker 1"]
+            speaker_rows: dict[str, Speaker] = {}
+            for label in labels:
+                row = Speaker(recording_id=rec.id, speaker_label=label)
+                db.add(row)
+                speaker_rows[label] = row
+            db.flush()
+
+            segments_data = transcription.segments
+            assigned = assign_speakers(segments_data, turns)
+            segments: list[TranscriptSegment] = []
+            for idx, (seg_data, label) in enumerate(zip(segments_data, assigned)):
+                speaker = speaker_rows.get(label) or speaker_rows[labels[0]]
+                row = TranscriptSegment(
+                    recording_id=rec.id,
+                    speaker_id=speaker.id,
+                    segment_index=idx,
+                    start_time=round(max(0.0, seg_data.start), 3),
+                    end_time=round(max(seg_data.start, seg_data.end), 3),
+                    original_text=seg_data.text.strip(),
+                    language=rec.language,
+                )
+                db.add(row)
+                segments.append(row)
+            db.flush()
+            rec.segments = segments  # type: ignore[assignment]
+            db.commit()
+            _set_progress(db, rec, 60)
+
+            # --- Embeddings for semantic chat search ---
+            _embed_segments(segments, deps.embedder)
+            db.commit()
+            _set_progress(db, rec, 70)
+
+            speakers_map = {s.id: (s.display_name or s.speaker_label) for s in speaker_rows.values()}
+
+            # --- Translation ---
+            if translate and rec.target_language and deps.llm is not None:
+                if not same_language(rec.language, rec.target_language):
+                    try:
+                        translated = translate_texts(
+                            deps.llm, [s.original_text for s in segments], rec.target_language
+                        )
+                        for seg, text in zip(segments, translated):
+                            seg.translated_text = text
+                        db.commit()
+                    except LLMError as exc:
+                        logger.warning("Translation failed for %s: %s", recording_id, exc)
+                        warnings.append(f"Translation failed: {exc}")
+            _set_progress(db, rec, 80)
+
+            # --- AI summary + action items ---
+            if analyze:
+                if deps.llm is None:
+                    warnings.append(
+                        "AI summary and action items were skipped: no LLM is configured "
+                        "(set OPENAI_API_KEY and LLM_PROVIDER)."
+                    )
+                else:
+                    transcript_text = transcript_for_analysis(segments, speakers_map)
+                    try:
+                        analysis = analyze_transcript(deps.llm, transcript_text)
+                        _apply_analysis(db, rec, analysis, speakers_map)
+                        db.commit()
+                    except LLMError as exc:
+                        logger.warning("Analysis failed for %s: %s", recording_id, exc)
+                        warnings.append(f"AI analysis failed: {exc}")
+            _set_progress(db, rec, 95)
+
+        rec.status = "completed"
+        rec.progress = 100
+        rec.error = "; ".join(warnings) if warnings else None
+        db.commit()
+
+
+def translate_recording(
+    db: Session,
+    rec: Recording,
+    target_language: str,
+    *,
+    llm: LLMProvider | None,
+) -> int:
+    """Translate existing transcript segments into target_language. Returns segment count."""
+    if llm is None:
+        raise LLMError("Translation needs an LLM provider. Set OPENAI_API_KEY and LLM_PROVIDER.")
+    segments = sorted(rec.segments, key=lambda s: s.start_time)
+    if not segments:
+        raise PipelineError("This recording has no transcript to translate.")
+    translated = translate_texts(llm, [s.original_text for s in segments], target_language)
+    for seg, text in zip(segments, translated):
+        seg.translated_text = text
+    rec.target_language = target_language
+    db.commit()
+    return len(segments)
+
+
+__all__ = [
+    "PipelineDeps",
+    "PipelineError",
+    "run_pipeline",
+    "translate_recording",
+    "format_timestamp",
+]

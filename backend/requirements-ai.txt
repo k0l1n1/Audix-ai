@@ -1,0 +1,8 @@
+# Optional local AI models. Install with: pip install -r requirements-ai.txt
+# faster-whisper: local speech recognition (no API key)
+faster-whisper>=1.0,<2.0
+# sentence-transformers: local semantic embeddings
+sentence-transformers>=3.0,<4.0
+# pyannote.audio: speaker diarization (needs torch and HUGGINGFACE_TOKEN)
+# Install torch first for your platform: https://pytorch.org/get-started/locally/
+pyannote.audio>=3.1,<4.0

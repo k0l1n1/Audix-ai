@@ -1,0 +1,66 @@
+# Render Blueprint for the VoxAI backend (Docker, ffmpeg + optional local Whisper).
+# Dashboard -> New -> Blueprint -> pick this repo. Set the secret values marked
+# sync:false in the Render dashboard after the service is created.
+services:
+  - type: web
+    name: voxai-backend
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    dockerBuildArgs:
+      INSTALL_AI: "1"
+      WHISPER_MODEL: base
+    plan: standard
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: FRONTEND_ORIGIN
+        sync: false # e.g. https://voxai.vercel.app
+      - key: DATABASE_URL
+        sync: false # Supabase Postgres connection string (psycopg)
+      - key: STORAGE_BACKEND
+        value: supabase
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        value: recordings
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: WHISPER_PROVIDER
+        value: faster_whisper
+      - key: WHISPER_MODEL
+        value: base
+      - key: WHISPER_DEVICE
+        value: cpu
+      - key: WHISPER_COMPUTE_TYPE
+        value: int8
+      - key: LLM_PROVIDER
+        value: openai
+      - key: LLM_MODEL
+        value: gpt-4o-mini
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENAI_BASE_URL
+        value: https://api.openai.com/v1
+      - key: EMBEDDING_PROVIDER
+        value: openai
+      - key: EMBEDDING_MODEL
+        value: text-embedding-3-small
+      - key: EMBEDDING_DIMENSIONS
+        value: "1536"
+      - key: DIARIZATION_PROVIDER
+        value: pyannote # set to "none" if you do not have a Hugging Face token
+      - key: HUGGINGFACE_TOKEN
+        sync: false
+      - key: MAX_UPLOAD_MB
+        value: "200"
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "120"

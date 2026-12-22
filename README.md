@@ -1,1 +1,276 @@
-# Audix-ai
+# VoxAI
+
+**Every Conversation. Intelligently Understood.**
+
+VoxAI is a real-time voice intelligence platform. It records live conversations or ingests audio
+files, transcribes speech, identifies speakers, translates multilingual dialogue, generates
+meeting summaries and extracts action items — then lets you ask questions about each recording and
+export professional reports.
+
+This is not a thin speech-to-text demo. It is a full-stack application with a FastAPI backend, an
+asynchronous AI processing pipeline, a RAG assistant, a relational database with row-level
+security, and a premium Next.js dashboard.
+
+---
+
+## Features
+
+| Area | What works |
+|---|---|
+| **Live transcription** | Browser microphone capture (AudioWorklet), incremental Whisper over WebSocket with overlapping windows and timestamp reconciliation, animated waveform, pause/resume, stop, recording timer, microphone picker, detected-language indicator |
+| **Audio upload** | MP3, WAV, M4A, MP4, WebM, OGG, FLAC · validation of type/size · background processing with live progress |
+| **Speech recognition** | faster-whisper (local) or Whisper API via `WHISPER_PROVIDER` · auto language detection · segment timestamps · editable transcript |
+| **Multilingual** | Detects language (English, Malayalam, Hindi, Tamil and other Whisper languages) · translates transcript into a chosen language via LLM · original text always preserved |
+| **Speaker diarization** | pyannote.audio when configured, honest single-speaker fallback otherwise · "Speaker 1..N" labels · rename speakers · reassign segments · per-speaker timeline with clickable blocks |
+| **AI summaries** | Short + detailed summary, topics, key points, decisions, problems, open questions, announcements, suggested title, category |
+| **Action items** | Task, description, owner and deadline only when explicitly stated, priority, source timestamp, status · edit, delete, complete, add manual tasks |
+| **AI chat (RAG)** | Retrieval over transcript segments (vector or keyword), answers with timestamp citations that seek the audio, chat history, honest "excerpts only" mode without an LLM |
+| **Library** | Search titles, transcripts and summaries · filter by date, duration, status, folder, tag · sort · rename, delete, download audio · folders and tags |
+| **Exports** | TXT transcript, SRT subtitles, JSON data, CSV action items, DOCX meeting notes, PDF meeting report · optional translated-text variant |
+| **Dashboard** | Recording hours, transcribed words, meetings processed, pending action items, recent recordings, recent AI insights |
+| **Security** | Password hashing, JWT auth, per-user ownership checks, private audio, upload validation, rate limiting, WebSocket auth, account export and deletion |
+
+---
+
+## Architecture
+
+```
+Browser (Next.js 15 · React 19 · Tailwind v4 · Framer Motion)
+   │  REST + WebSocket (JWT)
+   ▼
+FastAPI backend
+   ├── routes: auth · recordings · segments/speakers · action items · chat · stats/folders · ws
+   ├── auth: PBKDF2 passwords · VoxAI JWT · Supabase JWT accepted · rate limiter
+   ├── pipeline (background thread): ffmpeg → Whisper → diarization → persistence →
+   │                                 embeddings → translation → LLM analysis → completed
+   ├── providers (swappable): FasterWhisper / OpenAI Whisper · Pyannote / single-speaker ·
+   │                          OpenAI-compatible LLM · OpenAI / sentence-transformers embeddings
+   ├── RAG chat: retrieve segments → prompt with [MM:SS] context → cited answer
+   ├── exports: TXT · SRT · JSON · CSV · DOCX · PDF
+   └── storage: private local disk or private Supabase Storage bucket
+        │
+        ▼
+SQLite (local/tests) or Supabase Postgres + pgvector (production) — 8 tables with RLS
+```
+
+Full detail, diagrams and trade-offs: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+### Repository layout
+
+```
+.
+├── .env.example              # every variable, documented
+├── render.yaml               # Render blueprint for the backend
+├── docs/                     # ARCHITECTURE.md · DEPLOYMENT.md
+├── supabase/migrations/      # Postgres schema + pgvector + RLS + storage policies
+├── backend/                  # FastAPI app, AI providers, pipeline, tests
+└── frontend/                 # Next.js app (landing, auth, dashboard, live, library, details)
+```
+
+---
+
+## Quick start (local)
+
+### Prerequisites
+
+- Python 3.11+ (tested on 3.12)
+- Node.js 20+ (tested on 24)
+- ffmpeg on `PATH` (decodes audio for speech models)
+
+### 1. Backend
+
+```bash
+# from the repository root
+python -m venv .venv
+# Windows:  .venv\Scripts\activate      macOS/Linux:  source .venv/bin/activate
+pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+
+# Local speech models (faster-whisper). First run downloads the selected Whisper model.
+pip install faster-whisper
+# Optional local embeddings:
+pip install sentence-transformers
+# Optional diarization (needs a Hugging Face token and accepted model terms):
+# pip install pyannote.audio
+
+cp .env.example .env        # edit values (see below)
+cd backend
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Without any API key the backend still works: transcription runs locally with faster-whisper and the
+transcript is saved. AI summaries, action items, translation and LLM chat need an LLM key — set
+`OPENAI_API_KEY` (and any OpenAI-compatible `OPENAI_BASE_URL`) in `.env`:
+
+```env
+OPENAI_API_KEY=sk-...
+LLM_PROVIDER=openai
+LLM_MODEL=gpt-4o-mini
+# Or a local Ollama server:
+# OPENAI_BASE_URL=http://localhost:11434/v1
+# OPENAI_API_KEY=ollama
+# LLM_MODEL=llama3.1
+```
+
+API docs: http://127.0.0.1:8000/docs · health: http://127.0.0.1:8000/api/health
+
+### 2. Frontend
+
+```bash
+cd frontend
+npm install
+cp .env.local.example .env.local   # NEXT_PUBLIC_API_URL=http://localhost:8000
+npm run dev                        # http://localhost:3000
+```
+
+Create an account at `/signup`, then use **Start live recording** or **Upload audio**.
+
+### 3. Tests
+
+```bash
+cd backend
+../.venv/Scripts/python -m pytest        # Windows
+# ../.venv/bin/python -m pytest          # macOS/Linux
+```
+
+64 backend tests cover auth, ownership isolation, uploads, the full pipeline, fallbacks, RAG chat,
+exports, transcript/speaker/action-item editing and live WebSocket streaming. They use fake AI
+providers, so they need no network and no model downloads.
+
+---
+
+## Configuration
+
+All settings live in environment variables (see [`.env.example`](.env.example)).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABASE_URL` | SQLite file in `backend/data/` | Use `postgresql+psycopg://…` for Supabase Postgres |
+| `JWT_SECRET` | dev value | **Change in production** (the app refuses to start in production with the default) |
+| `FRONTEND_ORIGIN` | `http://localhost:3000` | CORS origin |
+| `STORAGE_BACKEND` | `local` | `local` or `supabase` |
+| `UPLOAD_DIR` | `backend/data/uploads` | Local audio folder |
+| `MAX_UPLOAD_MB` | `200` | Upload size limit |
+| `RATE_LIMIT_PER_MINUTE` | `120` | API/WS rate limit per client |
+| `WHISPER_PROVIDER` | `faster_whisper` | `faster_whisper` or `openai` (Whisper API) |
+| `WHISPER_MODEL` | `base` | faster-whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`) |
+| `OPENAI_API_KEY` / `OPENAI_BASE_URL` | — | LLM, Whisper API and OpenAI embeddings (any OpenAI-compatible endpoint) |
+| `LLM_PROVIDER` / `LLM_MODEL` | `openai` / `gpt-4o-mini` | Summary, action items, chat, translation |
+| `EMBEDDING_PROVIDER` | `auto` | `auto` → OpenAI if key, else sentence-transformers if installed, else keyword fallback |
+| `EMBEDDING_DIMENSIONS` | `1536` | Match the pgvector column when using Postgres |
+| `DIARIZATION_PROVIDER` | `pyannote` | `none` = single-speaker fallback |
+| `HUGGINGFACE_TOKEN` | — | Pyannote model access |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, `SUPABASE_STORAGE_BUCKET` | — | Supabase storage + auth |
+| `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL` | `http://localhost:8000` | Frontend → backend |
+
+Secrets are never hard-coded and `.env` files are git-ignored.
+
+---
+
+## Using Supabase (production database and storage)
+
+1. Run `supabase/migrations/0001_init.sql` then `0002_rls_and_storage.sql` in the Supabase SQL
+   Editor (or `supabase db push`). This creates all tables, indexes, the pgvector column + HNSW
+   index, the `match_transcript_segments` function, RLS policies, and the private `recordings`
+   bucket with storage policies.
+2. Install Postgres drivers: `pip install -r backend/requirements-supabase.txt`.
+3. Set `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `STORAGE_BACKEND=supabase`
+   and optionally `SUPABASE_JWT_SECRET` to accept Supabase Auth tokens.
+4. Tables are created by the SQL migrations; on SQLite the backend creates them automatically.
+
+Full deployment steps for Vercel + Render + Supabase: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+A ready `render.yaml` and `backend/Dockerfile` (ffmpeg + Whisper pre-download with
+`INSTALL_AI=1`) are included.
+
+---
+
+## How the core flows work
+
+### Live recording
+
+1. The browser opens the microphone and an AudioWorklet streams 16 kHz PCM16 frames over
+   `/api/ws/transcribe?token=…`.
+2. The server buffers frames, runs Whisper on overlapping ~4 s windows (0.7 s overlap) in a worker
+   thread, shifts timestamps to stream time and drops segments inside already-shown audio.
+3. A small RMS gate skips silent windows. Pause suspends capture; the UI shows a clear recording
+   banner and asks for participant consent.
+4. Meanwhile MediaRecorder records the session. On stop the blob is uploaded and the recording page
+   runs the full pipeline (diarization, summary, action items, embeddings) in the background.
+
+### Uploaded audio pipeline
+
+`upload → queued → processing → completed | failed`
+
+Speech recognition (auto language) → speaker diarization → store speakers & segments → embeddings →
+optional LLM translation → LLM summary + action-item extraction (strict JSON validated with
+Pydantic) → status completed. Warnings (for example "no LLM configured") are shown without hiding
+the transcript. Failures store a readable error and can be retried from the UI.
+
+### Action-item honesty rules
+
+The analysis prompt requires `assigned_to` and `deadline` to be `null` unless a person or date is
+explicitly stated in the transcript. Placeholder values such as "not mentioned" or "N/A" are cleaned
+to `null` before saving. Every item keeps the transcript timestamp where it was mentioned.
+
+### AI chat (RAG)
+
+Each question retrieves the most relevant transcript segments for that recording (vector cosine
+similarity when embeddings exist, otherwise keyword scoring; questions about "Speaker N" search only
+that speaker's segments). The answer must come from those excerpts and cites `[MM:SS]` timestamps
+that seek the audio player when clicked. Without an LLM key the endpoint returns the retrieved
+excerpts and says the AI model is not configured. Chat history is stored per recording.
+
+---
+
+## API summary
+
+All routes are under `/api` and require `Authorization: Bearer <token>` unless noted.
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/auth/register`, `/auth/login` | Create account / sign in (public) |
+| GET | `/auth/me` | Current user |
+| GET | `/auth/export` | Download every record of the account (JSON) |
+| DELETE | `/auth/account` | Delete account, recordings and audio |
+| GET | `/health` | Status + AI provider info (public) |
+| GET | `/stats` | Dashboard statistics and recent insights |
+| GET/POST | `/folders` · DELETE `/folders/{id}` | Folder management |
+| GET | `/recordings` | Search/filter/sort library (`q`, `date_from`, `date_to`, `min_duration`, `max_duration`, `folder_id`, `tag`, `status`, `sort`) |
+| POST | `/recordings` | Upload audio (multipart: `file`, `title`, `language`, `target_language`, `folder_id`) |
+| GET/PATCH/DELETE | `/recordings/{id}` | Details / rename, folder, tags, target language / delete |
+| POST | `/recordings/{id}/process` | Re-run the pipeline |
+| GET | `/recordings/{id}/audio` | Stream/download private audio (header or `?token=`, `?download=true`) |
+| GET/POST | `/recordings/{id}/segments` | List / add transcript segments |
+| PATCH/DELETE | `/segments/{id}` | Edit text, translation, speaker, times / delete |
+| POST | `/recordings/{id}/speakers` · PATCH/DELETE `/speakers/{id}` | Speaker management |
+| POST | `/recordings/{id}/translate` | Translate transcript with the LLM |
+| GET/POST | `/recordings/{id}/action-items` · PATCH/DELETE `/action-items/{id}` | Task management |
+| GET | `/recordings/{id}/summary` | Meeting summary |
+| POST/GET/DELETE | `/recordings/{id}/chat` | Ask a question / history / clear |
+| GET | `/recordings/{id}/export?format=txt\|pdf\|docx\|srt\|json\|csv` | Export (optional `&translated=true`) |
+| WS | `/ws/transcribe?token=…` | Live transcription |
+
+---
+
+## Privacy, consent and known limitations
+
+- Audio is private by default. Recordings are served only through authenticated endpoints; VoxAI
+  never makes them publicly accessible.
+- The live screen clearly states when recording is active and asks users to get consent from every
+  participant. The browser also warns before leaving an active session.
+- Speaker diarization labels anonymous clusters only (Speaker 1, Speaker 2…). It does not identify
+  real people.
+- Language detection and code-switching are not perfect — every transcript segment, translation and
+  speaker assignment can be edited in the UI.
+- Diarization needs pyannote.audio + a Hugging Face token. Without them VoxAI uses a single-speaker
+  fallback and tells you in the recording.
+- Summaries, action items, translation and LLM chat need an LLM provider (OpenAI-compatible). The UI
+  shows a notice when no LLM is configured, and the RAG chat still returns matching excerpts.
+- Live text is generated from overlapping windows and may refine wording; the saved recording is
+  processed again in full when you stop.
+- The built-in rate limiter is in-memory (single instance). Use Redis for multi-instance deployments.
+
+---
+
+## License
+
+See [LICENSE](LICENSE).

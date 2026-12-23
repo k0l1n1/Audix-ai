@@ -98,6 +98,7 @@ async def ws_transcribe(websocket: WebSocket) -> None:
         language=language,
         sample_rate=sample_rate,
         window_seconds=window_seconds,
+        overlap_seconds=round(min(1.2, window_seconds * 0.3), 2),
         initial_prompt=raw_prompt,
         beam_size=settings.whisper_live_beam_size,
     )

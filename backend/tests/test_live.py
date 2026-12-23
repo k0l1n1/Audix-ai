@@ -253,10 +253,71 @@ def test_websocket_live_transcription_flow(client, auth, monkeypatch):
                 break
         assert tail_events[-1]["language"] == "en"
 
-    # Window started at 0 and the overlapping second window started at 1.5.
+    # Window started at 0 and the overlapping second window started at 1.4.
     assert [c["language"] for c in fake.calls][0] is None
     assert fake.calls[-1]["language"] == "en"
     assert fake.calls[-1]["beam_size"] == 1
+
+
+def test_live_transcriber_word_timestamps_and_rolling_prompt():
+    from app.services.transcription.base import WordData
+
+    class WordFakeTranscriber(FakeTranscriber):
+        def __init__(self) -> None:
+            super().__init__(language="en")
+            self.prompts: list[str | None] = []
+            self.turn = 0
+
+        def transcribe_pcm(self, pcm, *, sample_rate=16000, language=None, initial_prompt=None, beam_size=None, condition_on_previous_text=None, word_timestamps=False):
+            self.prompts.append(initial_prompt)
+            self.turn += 1
+            if self.turn == 1:
+                segs = [
+                    TranscriptSegmentData(
+                        0.1,
+                        3.8,
+                        "Latency dropped to eighty milliseconds",
+                        words=[
+                            WordData(0.1, 0.7, "Latency"),
+                            WordData(0.7, 1.3, " dropped"),
+                            WordData(1.3, 1.6, " to"),
+                            WordData(1.6, 2.3, " eighty"),
+                            WordData(2.9, 3.8, " milliseconds"),  # inside trailing 1.2s overlap (>=2.8s)
+                        ],
+                    )
+                ]
+            else:
+                segs = [
+                    TranscriptSegmentData(
+                        0.0,
+                        1.8,
+                        "80 milliseconds after streaming",
+                        words=[
+                            WordData(0.0, 0.4, "80"),
+                            WordData(0.4, 1.0, " milliseconds"),
+                            WordData(1.0, 1.3, " after"),
+                            WordData(1.3, 1.8, " streaming"),
+                        ],
+                    )
+                ]
+            from app.services.transcription.base import TranscriptionResult
+
+            return TranscriptionResult(segments=segs, language="en", duration=4.0, provider=self.name)
+
+    fake = WordFakeTranscriber()
+    live = LiveTranscriber(fake, sample_rate=16000, window_seconds=4.0, overlap_seconds=1.2, initial_prompt="VoxAI")
+
+    first = live.transcribe_chunk(_pcm(4.0), 0.0, 4.0, final=False)
+    assert len(first) == 1
+    assert first[0].text == "Latency dropped to eighty"
+    assert first[0].end == pytest.approx(2.3)
+
+    # Window 2 starts at 2.8s: '80' (2.8..3.2) overlaps or matches 'eighty', and 'milliseconds after streaming' is cleanly kept.
+    second = live.transcribe_chunk(_pcm(4.0), 2.8, 6.8, final=True)
+    assert len(second) == 1
+    assert second[0].text == "milliseconds after streaming"
+    assert fake.prompts[0] == "VoxAI"
+    assert "VoxAI" in (fake.prompts[1] or "") and "Latency dropped to eighty" in (fake.prompts[1] or "")
 
 
 def test_websocket_rejects_invalid_token(client):

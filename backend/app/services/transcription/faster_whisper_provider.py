@@ -9,6 +9,7 @@ from app.services.transcription.base import (
     TranscriptionError,
     TranscriptionProvider,
     TranscriptionResult,
+    WordData,
 )
 
 
@@ -101,6 +102,7 @@ class FasterWhisperProvider(TranscriptionProvider):
         translate_to_english: bool = False,
         beam_size: int | None = None,
         condition_on_previous_text: bool | None = None,
+        word_timestamps: bool = False,
     ) -> TranscriptionResult:
         model = self._load()
         resolved_language = resolve_language(self.model_name, language, self.default_language)
@@ -109,6 +111,9 @@ class FasterWhisperProvider(TranscriptionProvider):
             use_previous = self.condition_on_previous_text
         else:
             use_previous = condition_on_previous_text
+        extra_kwargs: dict[str, Any] = {}
+        if word_timestamps:
+            extra_kwargs["word_timestamps"] = True
         try:
             segments_iter, info = model.transcribe(
                 audio_input,
@@ -121,12 +126,27 @@ class FasterWhisperProvider(TranscriptionProvider):
                 vad_parameters={"min_silence_duration_ms": 500},
                 condition_on_previous_text=use_previous,
                 initial_prompt=initial_prompt or None,
+                **extra_kwargs,
             )
             segments: list[TranscriptSegmentData] = []
             for seg in segments_iter:
                 text = (seg.text or "").strip()
                 if text:
-                    segments.append(TranscriptSegmentData(start=float(seg.start), end=float(seg.end), text=text))
+                    words: list[WordData] = []
+                    if word_timestamps:
+                        for w in getattr(seg, "words", None) or []:
+                            w_text = str(getattr(w, "word", "") or "")
+                            if w_text.strip():
+                                words.append(
+                                    WordData(
+                                        start=float(w.start),
+                                        end=float(w.end),
+                                        word=w_text,
+                                    )
+                                )
+                    segments.append(
+                        TranscriptSegmentData(start=float(seg.start), end=float(seg.end), text=text, words=words)
+                    )
             detected = getattr(info, "language", None) or resolved_language or language
             duration = float(getattr(info, "duration", 0.0) or 0.0)
             return TranscriptionResult(
@@ -168,6 +188,7 @@ class FasterWhisperProvider(TranscriptionProvider):
         initial_prompt: str | None = None,
         beam_size: int | None = None,
         condition_on_previous_text: bool | None = None,
+        word_timestamps: bool = False,
     ) -> TranscriptionResult:
         """Transcribe raw PCM16 directly from an in-memory float32 NumPy buffer (zero disk I/O)."""
         usable = len(pcm) - (len(pcm) % 2)
@@ -190,6 +211,7 @@ class FasterWhisperProvider(TranscriptionProvider):
                 initial_prompt=initial_prompt,
                 beam_size=beam_size,
                 condition_on_previous_text=condition_on_previous_text,
+                word_timestamps=word_timestamps,
             )
 
         return self._run_model(
@@ -198,4 +220,5 @@ class FasterWhisperProvider(TranscriptionProvider):
             initial_prompt=initial_prompt,
             beam_size=beam_size,
             condition_on_previous_text=condition_on_previous_text,
+            word_timestamps=word_timestamps,
         )

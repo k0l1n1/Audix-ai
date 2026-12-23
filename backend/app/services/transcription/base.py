@@ -9,10 +9,18 @@ from dataclasses import dataclass, field
 
 
 @dataclass(slots=True)
+class WordData:
+    start: float
+    end: float
+    word: str
+
+
+@dataclass(slots=True)
 class TranscriptSegmentData:
     start: float
     end: float
     text: str
+    words: list[WordData] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -56,6 +64,7 @@ class TranscriptionProvider(ABC):
         initial_prompt: str | None = None,
         beam_size: int | None = None,
         condition_on_previous_text: bool | None = None,
+        word_timestamps: bool = False,  # noqa: ARG002
     ) -> TranscriptionResult:
         """Transcribe raw PCM16 mono little-endian bytes.
 

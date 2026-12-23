@@ -1,14 +1,23 @@
-"""Incremental (chunked) live transcription with overlap and timestamp reconciliation."""
+"""Incremental (chunked) live transcription with word-timestamp reconciliation and rolling context."""
 from __future__ import annotations
 
 import math
+import re
 import sys
 import tempfile
 import wave
 from array import array
 from dataclasses import dataclass
 
-from app.services.transcription.base import TranscriptionError, TranscriptionProvider
+from app.services.transcription.base import TranscriptionProvider
+
+_NUMBER_EQUIV = {
+    "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+    "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
+    "eleven": "11", "twelve": "12", "thirteen": "13", "fourteen": "14", "fifteen": "15",
+    "twenty": "20", "thirty": "30", "forty": "40", "fifty": "50",
+    "sixty": "60", "seventy": "70", "eighty": "80", "ninety": "90", "hundred": "100",
+}
 
 
 def has_speech(pcm: bytes, threshold: float = 120.0) -> bool:
@@ -28,24 +37,42 @@ def has_speech(pcm: bytes, threshold: float = 120.0) -> bool:
     return rms >= threshold
 
 
+def _norm_token(word: str) -> str:
+    cleaned = re.sub(r"[^\w']", "", word.lower())
+    return _NUMBER_EQUIV.get(cleaned, cleaned)
+
+
 def _strip_repeated_prefix(previous: str, current: str) -> str:
     """Remove leading words of `current` that repeat the end of `previous`.
 
-    Whisper windows overlap, so a phrase can be reported twice with different
-    boundaries. Only a word-for-word match (ignoring case and edge punctuation)
-    is removed.
+    Matches normalized tokens (case, edge punctuation, hyphens, and number-word
+    equivalents like '80'/'eighty'), and tolerates a single misheard leading word
+    when >= 3 consecutive words match right after it.
     """
     prev_words = previous.split()
     cur_words = current.split()
     if not prev_words or not cur_words:
         return current
 
-    def norm(word: str) -> str:
-        return word.lower().strip(".,!?;:\"'()")
-    max_overlap = min(len(prev_words), len(cur_words), 12)
+    prev_norm = [_norm_token(w) for w in prev_words]
+    cur_norm = [_norm_token(w) for w in cur_words]
+
+    # 1. Exact suffix(previous) == prefix(current)
+    max_overlap = min(len(prev_norm), len(cur_norm), 16)
     for count in range(max_overlap, 0, -1):
-        if [norm(w) for w in prev_words[-count:]] == [norm(w) for w in cur_words[:count]]:
+        if prev_norm[-count:] == cur_norm[:count]:
             return " ".join(cur_words[count:])
+
+    # 2. Tolerate a 1-2 word split/shift if a >=3-word anchor from previous tail appears near start of current
+    tail = prev_norm[-14:]
+    max_offset = min(3, len(cur_norm))
+    for offset in range(1, max_offset):
+        rem = cur_norm[offset:]
+        max_k = min(len(tail), len(rem), 10)
+        for k in range(max_k, 2, -1):
+            if tail[-k:] == rem[:k]:
+                return " ".join(cur_words[offset + k :])
+
     return current
 
 
@@ -61,8 +88,9 @@ class LiveTranscriber:
 
     Whisper is not a streaming model, so the browser sends raw PCM frames and the
     server runs Whisper on a sliding window (window_seconds with overlap_seconds).
-    Timestamps from each window are shifted by the window start, and segments that
-    end inside already-committed audio are dropped to avoid duplicate text.
+    When word-level timestamps are available, words inside the trailing overlap or
+    already-committed audio are filtered per-word; otherwise segment-level overlap
+    and rolling normalized prefix deduplication prevent duplicate phrases.
     """
 
     def __init__(
@@ -84,9 +112,10 @@ class LiveTranscriber:
         self.initial_prompt = initial_prompt
         self.beam_size = max(1, beam_size)
         self.last_text = ""
+        self._history_words: list[str] = []
         self.buffer = bytearray()
         self.buffer_start = 0.0  # stream time (seconds) of buffer[0]
-        self.committed_until = 0.0  # segments ending before this are already sent
+        self.committed_until = 0.0  # audio ending before this is already committed
         self.detected_language: str | None = language
         self.total_seconds_received = 0.0
 
@@ -141,6 +170,29 @@ class LiveTranscriber:
             wav.writeframes(pcm)
         return path
 
+    def _rolling_prompt(self) -> str | None:
+        parts: list[str] = []
+        if self.initial_prompt and self.initial_prompt.strip():
+            parts.append(self.initial_prompt.strip())
+        if self._history_words:
+            parts.append(" ".join(self._history_words[-22:]))
+        joined = " ".join(parts).strip()
+        return joined or None
+
+    def _history_context(self) -> str:
+        if not self._history_words:
+            return self.last_text
+        base = " ".join(self._history_words[-36:])
+        if self.last_text and not base.endswith(self.last_text):
+            return f"{base} {self.last_text}".strip()
+        return base
+
+    def _record_committed(self, text: str) -> None:
+        self.last_text = text
+        self._history_words.extend(text.split())
+        if len(self._history_words) > 60:
+            self._history_words = self._history_words[-60:]
+
     def transcribe_chunk(
         self,
         pcm: bytes,
@@ -149,22 +201,17 @@ class LiveTranscriber:
         *,
         final: bool = False,
     ) -> list[LiveSegment]:
-        """Transcribe one PCM window and return absolute-timestamp segments.
-
-        Non-final windows drop segments that lie mostly inside the trailing overlap,
-        because the next window re-transcribes that audio with more context. Segments
-        that overlap already-committed audio have repeated leading words removed. The
-        final (flush) pass keeps everything new.
-        """
+        """Transcribe one PCM window and return absolute-timestamp segments."""
         if not pcm:
             return []
         result = self.transcriber.transcribe_pcm(
             pcm,
             sample_rate=self.sample_rate,
             language=self.detected_language,
-            initial_prompt=self.initial_prompt,
+            initial_prompt=self._rolling_prompt(),
             beam_size=self.beam_size,
             condition_on_previous_text=False,
+            word_timestamps=True,
         )
 
         if result.language and not self.detected_language:
@@ -172,26 +219,54 @@ class LiveTranscriber:
 
         segments: list[LiveSegment] = []
         tail_start = stream_end - self.overlap_seconds + 0.02
+
         for seg in result.segments:
+            words = getattr(seg, "words", None) or []
+            if words:
+                # Word-level reconciliation: keep only new words before the trailing overlap.
+                kept = []
+                for w in words:
+                    w_start = max(0.0, stream_start + w.start)
+                    w_end = min(stream_start + w.end, stream_end)
+                    if w_end <= self.committed_until + 0.04:
+                        continue
+                    if not final and self.overlap_seconds > 0 and w_end > tail_start and w_start >= tail_start - 0.15:
+                        continue
+                    kept.append((w_start, w_end, w.word))
+                if not kept:
+                    continue
+                text = "".join(item[2] for item in kept).strip()
+                if not text:
+                    continue
+                abs_start = round(kept[0][0], 3)
+                abs_end = round(kept[-1][1], 3)
+                if abs_start < self.committed_until + 0.6:
+                    text = _strip_repeated_prefix(self._history_context(), text)
+                    if not text:
+                        continue
+                segments.append(LiveSegment(start=abs_start, end=abs_end, text=text))
+                self.committed_until = max(self.committed_until, abs_end)
+                self._record_committed(text)
+                continue
+
+            # Fallback segment-level reconciliation when provider returns segment bounds only.
             text = seg.text.strip()
             if not text:
                 continue
             abs_start = round(max(0.0, stream_start + seg.start), 3)
             abs_end = round(min(stream_start + seg.end, stream_end), 3)
             if abs_end <= self.committed_until + 0.05:
-                continue  # fully inside audio already shown
+                continue
             if not final and self.overlap_seconds > 0 and abs_end > tail_start:
-                # Mostly inside the trailing overlap: the next window starts here and
-                # hears it fully, so a partial from this window would repeat or mis-hear it.
                 overlap_part = abs_end - max(abs_start, tail_start)
                 duration = max(0.001, abs_end - abs_start)
                 if overlap_part / duration > 0.6:
                     continue
             if abs_start < self.committed_until - 0.05:
-                text = _strip_repeated_prefix(self.last_text, text)
+                text = _strip_repeated_prefix(self._history_context(), text)
                 if not text:
                     continue
             segments.append(LiveSegment(start=abs_start, end=abs_end, text=text))
             self.committed_until = max(self.committed_until, abs_end)
-            self.last_text = text
+            self._record_committed(text)
         return segments

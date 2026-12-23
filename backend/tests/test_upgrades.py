@@ -281,3 +281,64 @@ def test_rate_limiter_blocks_spoofed_authorization_header_flood(client, monkeypa
     assert client.get("/api/recordings", headers={"Authorization": "Bearer fake-token-1"}).status_code == 401
     second = client.get("/api/recordings", headers={"Authorization": "Bearer fake-token-1"})
     assert second.status_code == 429
+
+
+def test_build_transcription_prompt_filters_boilerplate_and_keeps_domain_terms():
+    from app.services.transcription.base import build_transcription_prompt
+
+    assert build_transcription_prompt(title="Untitled recording") is None
+    assert build_transcription_prompt(title="Live recording · Dec 23, 11:43 PM") is None
+
+    prompt = build_transcription_prompt(
+        explicit_prompt="pgvector, OAuth2",
+        title="Priya & Arjun — Kubernetes Q4 Sync 10:30 AM",
+        folder_name="Platform Engineering",
+        tags=["Supabase", "pgvector"],
+        speaker_names=["Speaker 1", "Maya Rao"],
+    )
+    assert prompt is not None
+    for expected in ("pgvector", "OAuth2", "Maya Rao", "Supabase", "Platform Engineering", "Priya", "Arjun", "Kubernetes", "Q4"):
+        assert expected in prompt
+    assert "Speaker 1" not in prompt
+    assert "10:30" not in prompt
+
+
+def test_proofread_endpoint_fixes_spelling_using_metadata_hints(client, auth, wav_bytes, monkeypatch):
+    rec = upload_recording(
+        client,
+        auth,
+        wav_bytes,
+        title="Kubernetes & pgvector review with Priya",
+        initial_prompt="pgvector, Kubernetes",
+    )
+    rid = rec["id"]
+    with SessionLocal() as db:
+        r = db.get(Recording, rid)
+        r.status = "completed"
+        db.add(
+            TranscriptSegment(
+                recording_id=rid,
+                segment_index=0,
+                start_time=0.0,
+                end_time=3.0,
+                original_text="Cuba-Nets and pkvector work well.",
+            )
+        )
+        db.commit()
+
+    class ProofreadFakeLLM(FakeLLM):
+        def complete(self, *, system: str, user: str, json_mode: bool = False, max_tokens: int = 1500) -> str:
+            self.prompts.append(system + "\n" + user)
+            return json.dumps({"corrections": [{"i": 0, "text": "Kubernetes and pgvector work well."}]})
+
+    llm = ProofreadFakeLLM()
+    monkeypatch.setattr("app.api.routes.recordings.get_llm", lambda: llm)
+    monkeypatch.setattr("app.api.routes.recordings.get_embedder", lambda: FakeEmbedder())
+
+    res = client.post(f"/api/recordings/{rid}/proofread", headers=auth)
+    assert res.status_code == 200
+    assert "Updated 1 segment" in res.json()["message"]
+    assert "pgvector" in llm.prompts[-1] and "Priya" in llm.prompts[-1]
+
+    detail = client.get(f"/api/recordings/{rid}", headers=auth).json()
+    assert detail["segments"][0]["original_text"] == "Kubernetes and pgvector work well."

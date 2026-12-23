@@ -52,6 +52,7 @@ from app.services.pipeline import (
     PipelineError,
     analyze_existing_recording,
     compute_word_count,
+    proofread_existing_recording,
     translate_recording,
 )
 from app.services.registry import get_embedder, get_llm
@@ -589,6 +590,31 @@ def translate_recording_route(
     except PipelineError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return MessageResponse(message=f"Translated {count} segments into {payload.language}.")
+
+
+@router.post("/{recording_id}/proofread", response_model=MessageResponse)
+async def proofread_recording_route(
+    recording: Recording = Depends(get_owned_recording),
+) -> MessageResponse:
+    """Fix ASR spelling, proper nouns, and punctuation on existing segments using an LLM."""
+    recording_id = recording.id
+    llm = get_llm()
+    embedder = get_embedder()
+
+    def _run() -> int:
+        with SessionLocal() as thread_db:
+            rec = thread_db.get(Recording, recording_id)
+            if rec is None:
+                raise HTTPException(status_code=404, detail="Recording not found")
+            try:
+                return proofread_existing_recording(thread_db, rec, llm=llm, embedder=embedder)
+            except LLMError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            except PipelineError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    updated = await asyncio.to_thread(_run)
+    return MessageResponse(message=f"Proofread complete. Updated {updated} segment{'s' if updated != 1 else ''}.")
 
 
 @router.get("/{recording_id}/summary", response_model=MeetingSummaryOut)

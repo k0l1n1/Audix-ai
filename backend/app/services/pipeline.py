@@ -26,7 +26,12 @@ from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
 from app.services.formatting import format_timestamp, same_language
 from app.services.llm.base import LLMError, LLMProvider
 from app.services.registry import get_providers
-from app.services.transcription.base import TranscriptionError, TranscriptionProvider
+from app.services.transcription.base import (
+    TranscriptionError,
+    TranscriptionProvider,
+    build_transcription_prompt,
+)
+from app.services.proofread import proofread_texts
 from app.services.translation import translate_texts
 from app.storage.base import StorageBackend, StorageError, get_storage
 
@@ -245,12 +250,19 @@ def _process(
                 rec.duration = probed
 
             # --- Speech recognition + speaker diarization ---
+            prompt_hint = build_transcription_prompt(
+                explicit_prompt=rec.initial_prompt,
+                title=rec.title,
+                folder_name=rec.folder.name if rec.folder else None,
+                tags=list(rec.tags or []),
+                speaker_names=[s.display_name for s in rec.speakers if s.display_name],
+            )
             try:
                 transcription, turns, diar_warning = _transcribe_and_diarize(
                     wav_path,
                     deps=deps,
                     language=rec.language or None,
-                    initial_prompt=rec.initial_prompt,
+                    initial_prompt=prompt_hint,
                 )
             except TranscriptionError as exc:
                 raise PipelineError(str(exc)) from exc
@@ -315,6 +327,20 @@ def _process(
             _set_progress(db, rec, 60)
 
             speakers_map = {s.id: (s.display_name or s.speaker_label) for s in speaker_rows.values()}
+            if settings.enable_llm_proofread and deps.llm is not None and segments:
+                try:
+                    corrected = proofread_texts(
+                        deps.llm,
+                        [s.original_text for s in segments],
+                        context_hint=prompt_hint,
+                    )
+                    for seg, fixed in zip(segments, corrected):
+                        seg.original_text = fixed
+                    rec.word_count = compute_word_count(segments)
+                except LLMError as exc:
+                    logger.warning("LLM proofreading skipped for %s: %s", recording_id, exc)
+                    warnings.append(f"AI proofreading skipped: {exc}")
+
             texts = [s.original_text for s in segments]
             should_translate = bool(
                 translate
@@ -424,6 +450,49 @@ def analyze_existing_recording(
     db.commit()
 
 
+def proofread_existing_recording(
+    db: Session,
+    rec: Recording,
+    *,
+    llm: LLMProvider | None,
+    embedder: EmbeddingProvider | None = None,
+) -> int:
+    """Fix ASR spelling/proper-noun errors on existing segments using recording metadata hints."""
+    if llm is None:
+        raise LLMError("Proofreading needs an LLM provider. Set OPENAI_API_KEY and LLM_PROVIDER.")
+    segments = sorted(rec.segments, key=lambda s: (s.start_time, s.segment_index))
+    if not segments:
+        raise PipelineError("This recording has no transcript segments to proofread.")
+
+    context_hint = build_transcription_prompt(
+        explicit_prompt=rec.initial_prompt,
+        title=rec.title,
+        folder_name=rec.folder.name if rec.folder else None,
+        tags=list(rec.tags or []),
+        speaker_names=[s.display_name for s in rec.speakers if s.display_name],
+    )
+    corrected = proofread_texts(llm, [s.original_text for s in segments], context_hint=context_hint)
+
+    changed: list[TranscriptSegment] = []
+    for seg, fixed in zip(segments, corrected):
+        if fixed and fixed != seg.original_text:
+            seg.original_text = fixed
+            changed.append(seg)
+
+    if changed and embedder is not None:
+        try:
+            vectors = _compute_embeddings([s.original_text for s in changed], embedder)
+            if vectors is not None:
+                for seg, vec in zip(changed, vectors):
+                    seg.embedding = vec
+        except EmbeddingError as exc:
+            logger.warning("Embedding refresh skipped after proofread: %s", exc)
+
+    rec.word_count = compute_word_count(segments)
+    db.commit()
+    return len(changed)
+
+
 def translate_recording(
     db: Session,
     rec: Recording,
@@ -450,6 +519,7 @@ __all__ = [
     "PipelineError",
     "analyze_existing_recording",
     "compute_word_count",
+    "proofread_existing_recording",
     "run_pipeline",
     "translate_recording",
     "format_timestamp",

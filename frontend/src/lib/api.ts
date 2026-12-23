@@ -189,6 +189,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ language }),
     }),
+  proofreadRecording: (id: string) =>
+    request<{ message: string }>(`/api/recordings/${id}/proofread`, {
+      method: "POST",
+    }),
   audioStreamUrl: (id: string) => {
     const token = tokenStore.get() || "";
     return `${API_URL}/api/recordings/${id}/audio?token=${encodeURIComponent(token)}`;

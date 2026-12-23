@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Languages, Loader2, Pencil, Scissors, Search, Trash2, X } from "lucide-react";
+import { Check, Languages, Loader2, Pencil, Scissors, Search, Sparkles, Trash2, X } from "lucide-react";
 import { Notice } from "@/components/Notice";
 import { ApiError, api } from "@/lib/api";
 import { TARGET_LANGUAGES, formatDuration, languageLabel } from "@/lib/format";
@@ -25,6 +25,7 @@ export function TranscriptTab({
   const [error, setError] = useState<string | null>(null);
   const [translateTo, setTranslateTo] = useState(rec.target_language || "English");
   const [translating, setTranslating] = useState(false);
+  const [proofreading, setProofreading] = useState(false);
   const [translateMsg, setTranslateMsg] = useState<string | null>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const segmentRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -140,6 +141,21 @@ export function TranscriptTab({
     }
   };
 
+  const proofread = async () => {
+    setProofreading(true);
+    setError(null);
+    setTranslateMsg(null);
+    try {
+      const res = await api.proofreadRecording(rec.id);
+      await refresh();
+      setTranslateMsg(res.message);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "AI proofreading failed.");
+    } finally {
+      setProofreading(false);
+    }
+  };
+
   if (segments.length === 0) {
     return (
       <div className="card flex flex-col items-center justify-center px-6 py-14 text-center">
@@ -220,9 +236,19 @@ export function TranscriptTab({
               </option>
             ))}
           </select>
-          <button type="button" className="btn btn-ghost" onClick={() => void translate()} disabled={translating}>
+          <button type="button" className="btn btn-ghost" onClick={() => void translate()} disabled={translating || proofreading}>
             {translating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Languages className="h-4 w-4" />}
             {hasTranslation ? "Translate again" : "Translate"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => void proofread()}
+            disabled={proofreading || translating}
+            title="Fix proper nouns, domain acronyms, and punctuation using AI"
+          >
+            {proofreading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4 text-gold" />}
+            {proofreading ? "Fixing…" : "Fix spelling"}
           </button>
         </div>
       </div>

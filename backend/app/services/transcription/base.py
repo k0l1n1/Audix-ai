@@ -2,10 +2,93 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import wave
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+
+_GENERIC_TITLES = {
+    "untitled",
+    "untitled recording",
+    "live recording",
+    "new recording",
+    "test meeting",
+    "recording",
+    "audio",
+}
+_GENERIC_WORDS = {
+    "a", "an", "and", "at", "by", "call", "dec", "feb", "for", "from", "in", "jan", "jul", "jun",
+    "live", "mar", "may", "meeting", "nov", "oct", "of", "on", "or", "pm", "am", "recording",
+    "sep", "sept", "sync", "test", "the", "to", "untitled", "with",
+}
+_TIMESTAMP_NOISE_RE = re.compile(r"\b\d{1,2}:\d{2}(?:\s*[ap]m)?\b", re.IGNORECASE)
+
+
+def build_transcription_prompt(
+    *,
+    explicit_prompt: str | None = None,
+    title: str | None = None,
+    folder_name: str | None = None,
+    tags: list[str] | None = None,
+    speaker_names: list[str] | None = None,
+    max_chars: int = 240,
+) -> str | None:
+    """Build a concise, clean Whisper initial_prompt from explicit hints and recording metadata.
+
+    Avoids passing boilerplate dates/generic titles so Whisper is primed strictly on
+    domain terms, project names, and participant names without prompt hallucinations.
+    """
+    hints: list[str] = []
+    seen_lower: set[str] = set()
+
+    def _add(phrase: str) -> None:
+        cleaned = re.sub(r"\s+", " ", phrase).strip(" ,.;:-·")
+        if not cleaned or cleaned.isdigit():
+            return
+        key = cleaned.lower()
+        if key in seen_lower:
+            return
+        seen_lower.add(key)
+        hints.append(cleaned)
+
+    if explicit_prompt and explicit_prompt.strip():
+        _add(explicit_prompt.strip())
+
+    for sp in speaker_names or []:
+        if sp and sp.strip() and not sp.strip().lower().startswith("speaker "):
+            _add(sp)
+
+    for tag in tags or []:
+        if tag and tag.strip():
+            _add(tag)
+
+    if folder_name and folder_name.strip():
+        _add(folder_name)
+
+    if title and title.strip():
+        raw_title = _TIMESTAMP_NOISE_RE.sub("", title).strip()
+        raw_lower = raw_title.lower()
+        if raw_title and not any(raw_lower.startswith(g) for g in _GENERIC_TITLES):
+            # Extract distinctive words/compounds (preserving original casing like pgvector, Q4, VoxAI).
+            tokens = [
+                tok.strip(".,!?;:\"'()[]{}")
+                for tok in re.split(r"[\s/|·—–]+", raw_title)
+            ]
+            useful = [
+                tok
+                for tok in tokens
+                if tok and not tok.isdigit() and tok.lower() not in _GENERIC_WORDS and len(tok) >= 2
+            ]
+            if useful:
+                _add(", ".join(useful))
+
+    if not hints:
+        return None
+    joined = ", ".join(hints)
+    if len(joined) > max_chars:
+        joined = joined[:max_chars].rsplit(",", 1)[0].strip() or joined[:max_chars]
+    return joined or None
 
 
 @dataclass(slots=True)

@@ -13,7 +13,7 @@ from app.core.security import get_user_from_token
 from app.db.database import SessionLocal
 from app.services.live import LiveTranscriber, has_speech
 from app.services.registry import get_live_transcription_provider
-from app.services.transcription.base import TranscriptionError
+from app.services.transcription.base import TranscriptionError, build_transcription_prompt
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["live"])
@@ -75,6 +75,8 @@ async def ws_transcribe(websocket: WebSocket) -> None:
     raw_language = (websocket.query_params.get("language") or "auto").strip().lower()
     language = None if raw_language in {"", "auto"} else raw_language
     raw_prompt = (websocket.query_params.get("initial_prompt") or "").strip()[:500] or None
+    raw_title = (websocket.query_params.get("title") or "").strip()[:300] or None
+    effective_prompt = build_transcription_prompt(explicit_prompt=raw_prompt, title=raw_title)
     try:
         sample_rate = int(websocket.query_params.get("sample_rate") or 16000)
     except ValueError:
@@ -99,7 +101,7 @@ async def ws_transcribe(websocket: WebSocket) -> None:
         sample_rate=sample_rate,
         window_seconds=window_seconds,
         overlap_seconds=round(min(1.2, window_seconds * 0.3), 2),
-        initial_prompt=raw_prompt,
+        initial_prompt=effective_prompt,
         beam_size=settings.whisper_live_beam_size,
     )
     await websocket.send_json(

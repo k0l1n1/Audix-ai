@@ -282,6 +282,7 @@ function LiveRecorder() {
   const activeRef = useRef(false);
   const stoppingRef = useRef(false);
   const langRef = useRef(language);
+  const titleRef = useRef(title);
   const promptRef = useRef(initialPrompt);
   const segmentsRef = useRef<LiveSegment[]>([]);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -294,6 +295,9 @@ function LiveRecorder() {
   useEffect(() => {
     langRef.current = language;
   }, [language]);
+  useEffect(() => {
+    titleRef.current = title;
+  }, [title]);
   useEffect(() => {
     promptRef.current = initialPrompt;
   }, [initialPrompt]);
@@ -426,7 +430,7 @@ function LiveRecorder() {
   }, []);
 
   const connectSocket = useCallback(
-    (langCode: string, promptHint: string) => {
+    (langCode: string, promptHint: string, sessionTitle: string) => {
       const token = tokenStore.get();
       if (!token) {
         setError("Your session expired. Sign in again to record.");
@@ -437,6 +441,9 @@ function LiveRecorder() {
       )}&sample_rate=16000&window_seconds=4`;
       if (promptHint.trim()) {
         url += `&initial_prompt=${encodeURIComponent(promptHint.trim().slice(0, 500))}`;
+      }
+      if (sessionTitle.trim()) {
+        url += `&title=${encodeURIComponent(sessionTitle.trim().slice(0, 300))}`;
       }
       setWsStatus("connecting");
       const ws = new WebSocket(url);
@@ -490,7 +497,7 @@ function LiveRecorder() {
         reconnectAttemptsRef.current = attempt;
         reconnectTimerRef.current = window.setTimeout(
           () => {
-            if (activeRef.current && !stoppingRef.current) connectSocket(langRef.current, promptRef.current);
+            if (activeRef.current && !stoppingRef.current) connectSocket(langRef.current, promptRef.current, titleRef.current);
           },
           Math.min(1200 * attempt, 5000),
         );
@@ -584,7 +591,7 @@ function LiveRecorder() {
     });
 
     reconnectAttemptsRef.current = 0;
-    connectSocket(language, initialPrompt);
+    connectSocket(language, initialPrompt, title);
     setPhase("recording");
   };
 

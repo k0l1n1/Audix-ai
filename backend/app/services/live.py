@@ -37,6 +37,63 @@ def has_speech(pcm: bytes, threshold: float = 120.0) -> bool:
     return rms >= threshold
 
 
+def _strip_dc_and_rumble(audio, sample_rate: int = 16000):  # noqa: ANN001
+    """Remove DC offset and low-frequency (<70 Hz) mic/AC rumble in O(N) vectorized NumPy."""
+    import numpy as np  # type: ignore
+
+    centered = audio - float(np.mean(audio))
+    win = max(16, int(sample_rate / 70))
+    if len(centered) <= win:
+        return centered
+    cs = np.cumsum(np.insert(centered, 0, 0.0), dtype=np.float64)
+    half = win // 2
+    idx = np.arange(len(centered))
+    lo = np.maximum(0, idx - half)
+    hi = np.minimum(len(centered), idx + half + 1)
+    low_freq = (cs[hi] - cs[lo]) / (hi - lo)
+    return (centered - low_freq).astype(np.float32)
+
+
+def has_voice_activity(
+    pcm: bytes,
+    *,
+    sample_rate: int = 16000,
+    rms_threshold: float = 40.0,
+) -> bool:
+    """Noise-resilient speech gate using DC/rumble filtering + bundled Silero VAD.
+
+    Rejects steady fan/traffic broadband noise and 50/60 Hz mains hum even at high
+    amplitude while still detecting quiet far-field speech. Falls back to `has_speech`
+    if numpy or faster-whisper's Silero VAD model is unavailable.
+    """
+    usable = len(pcm) - (len(pcm) % 2)
+    if usable < 320:
+        return False
+    # Fast silence short-circuit before touching ONNX.
+    if not has_speech(pcm, threshold=rms_threshold):
+        return False
+    try:
+        import numpy as np  # type: ignore
+        from faster_whisper.vad import VadOptions, get_speech_timestamps  # type: ignore
+    except ImportError:
+        return has_speech(pcm, threshold=120.0)
+
+    audio = np.frombuffer(pcm[:usable], dtype="<i2").astype(np.float32) / 32768.0
+    if sample_rate != 16000 and len(audio) > 1:
+        target_len = max(1, int(round(len(audio) * (16000 / sample_rate))))
+        xp = np.linspace(0.0, 1.0, num=len(audio), endpoint=False)
+        x = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
+        audio = np.interp(x, xp, audio).astype(np.float32)
+
+    cleaned = _strip_dc_and_rumble(audio, sample_rate=16000)
+    opts = VadOptions(threshold=0.32, min_speech_duration_ms=120, min_silence_duration_ms=200)
+    try:
+        segments = get_speech_timestamps(cleaned, vad_options=opts, sampling_rate=16000)
+        return bool(segments)
+    except Exception:  # noqa: BLE001
+        return has_speech(pcm, threshold=120.0)
+
+
 def _norm_token(word: str) -> str:
     cleaned = re.sub(r"[^\w']", "", word.lower())
     return _NUMBER_EQUIV.get(cleaned, cleaned)

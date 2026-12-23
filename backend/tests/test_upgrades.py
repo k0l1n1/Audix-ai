@@ -382,3 +382,35 @@ def test_convert_to_wav_applies_preprocessing_and_falls_back(tmp_path, monkeypat
         real_in.write_bytes(make_wav_bytes(0.4, amplitude=1200))
         res_path = audio_mod.convert_to_wav(real_in, real_out)
         assert res_path.exists() and res_path.stat().st_size > 44
+
+
+def test_has_voice_activity_rejects_broadband_noise_and_60hz_hum_detects_real_speech():
+    import math
+    import struct
+    import wave
+    import numpy as np
+    from pathlib import Path
+    from app.services.live import has_speech, has_voice_activity
+
+    # 1. Broadband noise (RMS ~980) and 60 Hz hum (RMS ~1800) fool naive RMS `has_speech`,
+    #    but `has_voice_activity` (Silero VAD + rumble filter) must reject both.
+    rng = np.random.default_rng(7)
+    noise_pcm = (np.clip(rng.normal(0, 980, size=16000 * 2), -32767, 32767)).astype("<i2").tobytes()
+    hum_pcm = struct.pack(
+        "<" + "h" * 32000,
+        *[int(2500 * math.sin(2 * math.pi * 60 * i / 16000)) for i in range(32000)],
+    )
+    assert has_speech(noise_pcm) is True
+    assert has_speech(hum_pcm) is True
+    assert has_voice_activity(noise_pcm) is False
+    assert has_voice_activity(hum_pcm) is False
+    assert has_voice_activity(b"\x00\x00" * 16000) is False
+
+    # 2. Real speech (even scaled down to quiet far-field level) must pass if sample exists.
+    sample = Path(__file__).resolve().parents[1] / "data" / "uploads" / "3e8448b2-259d-4612-80b3-a02992d88a8f" / "ff422e27-9b3e-4e50-9cb8-418c2c563acb" / "original.wav"
+    if sample.exists():
+        with wave.open(str(sample), "rb") as w:
+            speech_pcm = w.readframes(16000 * 3)
+        assert has_voice_activity(speech_pcm) is True
+        quiet_pcm = ((np.frombuffer(speech_pcm, dtype="<i2").astype(np.float32) * 0.04).astype("<i2")).tobytes()
+        assert has_voice_activity(quiet_pcm) is True

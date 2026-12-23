@@ -219,6 +219,7 @@ def test_registry_separates_live_and_upload_models(monkeypatch):
 def test_websocket_live_transcription_flow(client, auth, monkeypatch):
     fake = FakeTranscriber(segments=[TranscriptSegmentData(0.1, 0.9, "hello from live audio")], language="en")
     monkeypatch.setattr("app.api.routes.ws.get_live_transcription_provider", lambda: fake)
+    monkeypatch.setattr("app.api.routes.ws.has_voice_activity", lambda pcm, **kwargs: has_speech(pcm))
     token = auth["Authorization"].split(" ", 1)[1]
     url = f"/api/ws/transcribe?token={token}&language=auto&sample_rate=16000&window_seconds=2"
 

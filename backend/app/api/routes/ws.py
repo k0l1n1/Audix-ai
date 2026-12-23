@@ -11,7 +11,7 @@ from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.core.security import get_user_from_token
 from app.db.database import SessionLocal
-from app.services.live import LiveTranscriber, has_speech
+from app.services.live import LiveTranscriber, has_voice_activity
 from app.services.registry import get_live_transcription_provider
 from app.services.transcription.base import TranscriptionError, build_transcription_prompt
 
@@ -26,7 +26,7 @@ async def _process_and_send(
     final: bool,
 ) -> None:
     pcm, start, end = chunk
-    if not has_speech(pcm):
+    if not await asyncio.to_thread(has_voice_activity, pcm, sample_rate=live.sample_rate):
         return
     try:
         segments = await asyncio.to_thread(live.transcribe_chunk, pcm, start, end, final=final)

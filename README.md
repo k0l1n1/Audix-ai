@@ -28,7 +28,7 @@ security, and a premium Next.js dashboard.
 | **Library** | Search titles, transcripts and summaries · filter by date, duration, status, folder, tag · sort · rename, delete, download audio · folders and tags |
 | **Exports** | TXT transcript, SRT subtitles, JSON data, CSV action items, DOCX meeting notes, PDF meeting report · optional translated-text variant |
 | **Dashboard** | Recording hours, transcribed words, meetings processed, pending action items, recent recordings, recent AI insights |
-| **Security** | Password hashing, JWT auth, per-user ownership checks, private audio, upload validation, rate limiting, WebSocket auth, account export and deletion |
+| **Security** | Password hashing, JWT auth, per-user ownership checks, private audio, upload validation, rate limiting (sign-in attempts are limited separately), WebSocket auth, security headers, account export and deletion · privacy and consent page at `/privacy` |
 
 ---
 
@@ -132,9 +132,10 @@ cd backend
 # ../.venv/bin/python -m pytest          # macOS/Linux
 ```
 
-70 backend tests cover auth, ownership isolation, uploads, the full pipeline, fallbacks, RAG chat,
-exports, transcript/speaker/action-item editing and live WebSocket streaming. They use fake AI
-providers, so they need no network and no model downloads.
+80 backend tests cover auth, sign-in throttling, ownership isolation, uploads, the full pipeline,
+fallbacks, RAG chat, exports, transcript/speaker/action-item editing, live WebSocket streaming,
+library tag pagination, restart recovery, the rate limiter and word error rate scoring. They use fake
+AI providers, so they need no network and no model downloads.
 
 ---
 
@@ -151,6 +152,7 @@ All settings live in environment variables (see [`.env.example`](.env.example)).
 | `UPLOAD_DIR` | `backend/data/uploads` | Local audio folder |
 | `MAX_UPLOAD_MB` | `200` | Upload size limit |
 | `RATE_LIMIT_PER_MINUTE` | `120` | API/WS rate limit per client |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | `20` | Sign-in and sign-up attempts per client IP |
 | `WHISPER_PROVIDER` | `faster_whisper` | `faster_whisper` or `openai` (Whisper API) |
 | `WHISPER_MODEL` | `small.en` | English accuracy default (`small.en` beats `base` on noisy speech). Use `base` for a lighter model, or `medium.en` / `distil-large-v3` on a GPU |
 | `WHISPER_LIVE_MODEL` | `base.en` | Faster model for live microphone windows (`WHISPER_MODEL` when empty); uploads use `WHISPER_MODEL` for accuracy |
@@ -166,8 +168,28 @@ All settings live in environment variables (see [`.env.example`](.env.example)).
 | `HUGGINGFACE_TOKEN` | — | Pyannote model access |
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, `SUPABASE_STORAGE_BUCKET` | — | Supabase storage + auth |
 | `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL` | `http://localhost:8000` | Frontend → backend |
+| `NEXT_PUBLIC_SITE_URL` | `http://localhost:3000` | Public frontend URL for link previews |
 
 Secrets are never hard-coded and `.env` files are git-ignored.
+
+### Measuring accuracy
+
+Speech accuracy is measured, not guessed. `backend/scripts/eval_wer.py` scores any folder of audio
+clips with matching `.txt` reference transcripts by word error rate (WER):
+
+```bash
+cd backend
+python scripts/eval_wer.py --data-dir path/to/clips --models small.en,base.en
+```
+
+Our English test set (1 JFK clip + 5 TTS clips, each also mixed with background noise):
+
+- Clean speech: `base` and `small.en` both near 0% WER.
+- Noisy speech: `small.en` **6.9%** WER vs `base` **10.8%** WER.
+- 73 s real recording transcribed with `small.en`: 18.5 s (~4× real time on CPU).
+- Live windows with `base.en`: keeps up at ~2.85× real time on CPU.
+
+Method, model roles and next steps: [`docs/ACCURACY.md`](docs/ACCURACY.md).
 
 ---
 
@@ -260,6 +282,7 @@ All routes are under `/api` and require `Authorization: Bearer <token>` unless n
 
 - Audio is private by default. Recordings are served only through authenticated endpoints; VoxAI
   never makes them publicly accessible.
+- The public page `/privacy` explains what is stored, who processes it and the controls you have.
 - The live screen clearly states when recording is active and asks users to get consent from every
   participant. The browser also warns before leaving an active session.
 - Speaker diarization labels anonymous clusters only (Speaker 1, Speaker 2…). It does not identify
@@ -272,7 +295,10 @@ All routes are under `/api` and require `Authorization: Bearer <token>` unless n
   shows a notice when no LLM is configured, and the RAG chat still returns matching excerpts.
 - Live text is generated from overlapping windows and may refine wording; the saved recording is
   processed again in full when you stop.
-- The built-in rate limiter is in-memory (single instance). Use Redis for multi-instance deployments.
+- The built-in rate limiter is in-memory (single instance) and removes stale client keys. Use Redis
+  for multi-instance deployments.
+- Recordings left queued or processing by a server restart are requeued automatically when the backend
+  starts.
 
 ---
 

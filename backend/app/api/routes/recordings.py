@@ -190,13 +190,17 @@ def list_recordings(
         "shortest": Recording.duration.asc(),
         "title": Recording.title.asc(),
     }[sort]
-    stmt = stmt.order_by(order).offset(offset).limit(limit)
-    recordings = list(db.scalars(stmt))
-    items = _list_items(db, recordings)
+    stmt = stmt.order_by(order)
     if tag:
+        # Tags are a JSON list, so filter before applying limit/offset for correct pages.
         wanted = tag.strip().lower()
-        items = [i for i in items if any(t.lower() == wanted for t in (i.tags or []))]
-    return items
+        matches = [
+            rec for rec in db.scalars(stmt) if any(t.lower() == wanted for t in (rec.tags or []))
+        ]
+        recordings = matches[offset : offset + limit]
+    else:
+        recordings = list(db.scalars(stmt.offset(offset).limit(limit)))
+    return _list_items(db, recordings)
 
 
 @router.post("", response_model=RecordingOut, status_code=status.HTTP_201_CREATED)

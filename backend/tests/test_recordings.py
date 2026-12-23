@@ -55,6 +55,22 @@ def test_list_search_filters_and_rename(client, auth, wav_bytes):
     assert client.get("/api/recordings", headers=auth, params={"tag": "other"}).json() == []
 
 
+def test_tag_filter_paginates_after_filtering(client, auth, wav_bytes):
+    tagged = []
+    for index in range(3):
+        rec = upload_recording(client, auth, wav_bytes, title=f"Tagged {index}")
+        tagged.append(rec["id"])
+        client.patch(f"/api/recordings/{rec['id']}", headers=auth, json={"tags": ["client"]})
+    for index in range(2):
+        rec = upload_recording(client, auth, wav_bytes, title=f"Untagged {index}")
+        client.patch(f"/api/recordings/{rec['id']}", headers=auth, json={"tags": ["other"]})
+
+    page1 = client.get("/api/recordings", headers=auth, params={"tag": "client", "limit": 2}).json()
+    page2 = client.get("/api/recordings", headers=auth, params={"tag": "client", "limit": 2, "offset": 2}).json()
+    assert [r["id"] for r in page1] == list(reversed(tagged))[:2]
+    assert [r["id"] for r in page2] == [tagged[0]]
+
+
 def test_other_user_cannot_access_recording(client, auth, other_auth, wav_bytes):
     rec = upload_recording(client, auth, wav_bytes)
     rid = rec["id"]

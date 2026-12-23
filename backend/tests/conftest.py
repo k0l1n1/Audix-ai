@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from tests.support import TMP_ROOT, make_wav_bytes  # noqa: F401  (sets env vars first)
 
-from app.core.rate_limit import limiter  # noqa: E402
+from app.core.rate_limit import auth_limiter, limiter  # noqa: E402
 from app.db import models  # noqa: E402,F401
 from app.db.database import Base, engine  # noqa: E402
 from app.main import app  # noqa: E402
@@ -20,6 +20,7 @@ def _clean_state(monkeypatch):
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
     limiter.reset()
+    auth_limiter.reset()
     uploads = TMP_ROOT / "uploads"
     if uploads.exists():
         shutil.rmtree(uploads, ignore_errors=True)

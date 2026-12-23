@@ -46,6 +46,18 @@ def test_password_is_hashed_not_stored_plaintext(client):
     assert user.password_hash.startswith("pbkdf2_sha256$")
 
 
+def test_login_attempts_are_rate_limited(client, monkeypatch):
+    from app.core.rate_limit import auth_limiter
+
+    monkeypatch.setattr(auth_limiter, "limit", 2)
+    body = {"email": "ada@example.com", "password": "wrong-password-1"}
+    assert client.post("/api/auth/login", json=body).status_code == 401
+    assert client.post("/api/auth/login", json=body).status_code == 401
+    blocked = client.post("/api/auth/login", json=body)
+    assert blocked.status_code == 429
+    assert "Too many sign-in attempts" in blocked.json()["detail"]
+
+
 def test_protected_routes_require_auth(client):
     assert client.get("/api/recordings").status_code == 401
     assert client.get("/api/stats").status_code == 401

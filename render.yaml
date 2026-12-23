@@ -38,6 +38,8 @@ services:
         value: faster_whisper
       - key: WHISPER_MODEL
         value: small.en
+      - key: WHISPER_LIVE_MODEL
+        value: base.en
       - key: WHISPER_LANGUAGE
         value: en
       - key: WHISPER_DEVICE

@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     max_upload_mb: int = 200
     allowed_extensions: str = "mp3,wav,m4a,mp4,webm,ogg,oga,flac,mpeg,mpga"
     rate_limit_per_minute: int = 120
+    # Sign-in and sign-up are limited separately per client IP to slow password guessing.
+    auth_rate_limit_per_minute: int = 20
 
     # --- Speech recognition ---
     whisper_provider: str = "faster_whisper"  # faster_whisper | openai

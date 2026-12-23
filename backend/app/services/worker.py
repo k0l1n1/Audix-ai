@@ -27,5 +27,28 @@ def enqueue_pipeline(recording_id: str) -> None:
     _executor.submit(_safe_run, recording_id)
 
 
+def recover_pending_recordings() -> int:
+    """Requeue recordings left queued/processing by a previous server run (crash or restart)."""
+    from sqlalchemy import select
+
+    from app.db.database import SessionLocal
+    from app.db.models import Recording
+
+    pending_ids: list[str] = []
+    with SessionLocal() as db:
+        rows = list(db.scalars(select(Recording).where(Recording.status.in_(("queued", "processing")))))
+        for rec in rows:
+            if not rec.audio_url:
+                continue
+            rec.status = "queued"
+            rec.progress = 0
+            rec.error = None
+            pending_ids.append(rec.id)
+        db.commit()
+    for recording_id in pending_ids:
+        enqueue_pipeline(recording_id)
+    return len(pending_ids)
+
+
 def shutdown_worker() -> None:
     _executor.shutdown(wait=False, cancel_futures=False)

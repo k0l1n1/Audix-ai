@@ -28,6 +28,14 @@ async def lifespan(app: FastAPI):
     if settings.environment == "production" and settings.jwt_secret in {"dev-secret-change-me", "replace-with-a-long-random-string", ""}:
         raise RuntimeError("Set a strong JWT_SECRET before running in production.")
     init_db()
+    try:
+        from app.services.worker import recover_pending_recordings
+
+        recovered = recover_pending_recordings()
+        if recovered:
+            logger.info("Requeued %d recording(s) left pending by a previous run", recovered)
+    except Exception:  # noqa: BLE001 - startup must continue even if recovery fails
+        logger.exception("Could not recover pending recordings")
     if not settings.openai_api_key:
         logger.warning(
             "OPENAI_API_KEY is not set. AI summaries, action items, translation and LLM chat are disabled. "

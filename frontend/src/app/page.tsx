@@ -341,7 +341,12 @@ export default function LandingPage() {
             <Logo />
           </div>
           <p>Every Conversation. Intelligently Understood.</p>
-          <p>Please record only with the consent of everyone involved.</p>
+          <div className="flex items-center gap-4">
+            <Link href="/privacy" className="underline-offset-2 transition-colors hover:text-ink hover:underline">
+              Privacy and consent
+            </Link>
+            <span>Please record only with the consent of everyone involved.</span>
+          </div>
         </div>
       </footer>
     </div>

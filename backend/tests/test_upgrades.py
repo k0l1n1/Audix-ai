@@ -342,3 +342,43 @@ def test_proofread_endpoint_fixes_spelling_using_metadata_hints(client, auth, wa
 
     detail = client.get(f"/api/recordings/{rid}", headers=auth).json()
     assert detail["segments"][0]["original_text"] == "Kubernetes and pgvector work well."
+
+
+def test_convert_to_wav_applies_preprocessing_and_falls_back(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+    from app.services import audio as audio_mod
+
+    src = tmp_path / "in.wav"
+    dst = tmp_path / "out.wav"
+    src.write_bytes(b"fake")
+
+    seen_cmds: list[list[str]] = []
+
+    def fake_run_fallback(cmd, timeout=600):
+        seen_cmds.append(cmd)
+        if "-af" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "no dynaudnorm filter")
+        dst.write_bytes(b"RIFF")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(audio_mod.shutil, "which", lambda _bin: "ffmpeg")
+    monkeypatch.setattr(audio_mod, "_run", fake_run_fallback)
+    monkeypatch.setattr(audio_mod.settings, "audio_preprocess", True)
+
+    out = audio_mod.convert_to_wav(src, dst)
+    assert out == dst
+    assert len(seen_cmds) == 2
+    assert audio_mod.SPEECH_PREPROCESS_FILTER in seen_cmds[0]
+    assert "-af" not in seen_cmds[1]
+
+    # When real ffmpeg is available, verify it succeeds on actual audio with preprocessing enabled.
+    monkeypatch.undo()
+    if shutil.which("ffmpeg"):
+        from tests.support import make_wav_bytes
+
+        real_in = tmp_path / "real.wav"
+        real_out = tmp_path / "real_out.wav"
+        real_in.write_bytes(make_wav_bytes(0.4, amplitude=1200))
+        res_path = audio_mod.convert_to_wav(real_in, real_out)
+        assert res_path.exists() and res_path.stat().st_size > 44

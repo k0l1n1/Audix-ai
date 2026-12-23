@@ -60,28 +60,32 @@ def probe_duration(path: str | Path) -> float:
         return 0.0
 
 
+SPEECH_PREPROCESS_FILTER = "highpass=f=80,dynaudnorm=f=200:g=15:m=10:p=0.9"
+
+
 def convert_to_wav(src: str | Path, dst: str | Path, sample_rate: int = 16000) -> Path:
-    """Convert any input to mono 16 kHz PCM WAV for speech models."""
+    """Convert any input to mono 16 kHz PCM WAV with speech-safe rumble filtering & dynamic leveling."""
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     if not shutil.which(settings.ffmpeg_bin):
         raise AudioError("ffmpeg is not installed on the server.")
-    result = _run(
-        [
-            settings.ffmpeg_bin,
-            "-y",
-            "-i",
-            str(src),
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            str(sample_rate),
-            "-c:a",
-            "pcm_s16le",
-            str(dst),
-        ]
-    )
+
+    base_cmd = [
+        settings.ffmpeg_bin,
+        "-y",
+        "-i",
+        str(src),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(sample_rate),
+    ]
+    if settings.audio_preprocess:
+        result = _run([*base_cmd, "-af", SPEECH_PREPROCESS_FILTER, "-c:a", "pcm_s16le", str(dst)])
+        if result.returncode == 0 and dst.exists():
+            return dst
+    result = _run([*base_cmd, "-c:a", "pcm_s16le", str(dst)])
     if result.returncode != 0 or not dst.exists():
         raise AudioError(f"Could not decode audio file: {result.stderr[-300:]}")
     return dst

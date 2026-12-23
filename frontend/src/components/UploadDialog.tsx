@@ -27,6 +27,7 @@ export function UploadDialog({
   const [language, setLanguage] = useState("auto");
   const [targetLanguage, setTargetLanguage] = useState("");
   const [folderId, setFolderId] = useState(defaultFolderId || "");
+  const [initialPrompt, setInitialPrompt] = useState("");
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +38,7 @@ export function UploadDialog({
     setLanguage("auto");
     setTargetLanguage("");
     setFolderId(defaultFolderId || "");
+    setInitialPrompt("");
     setError(null);
     setBusy(false);
     setDragOver(false);
@@ -71,6 +73,7 @@ export function UploadDialog({
         language,
         targetLanguage: targetLanguage || undefined,
         folderId: folderId || undefined,
+        initialPrompt: initialPrompt.trim() || undefined,
       });
       reset();
       onUploaded(recording);
@@ -198,6 +201,20 @@ export function UploadDialog({
             </select>
           </div>
         )}
+
+        <div>
+          <label className="label" htmlFor="upload-prompt">
+            Keywords / speaker names (optional)
+          </label>
+          <input
+            id="upload-prompt"
+            className="input"
+            value={initialPrompt}
+            onChange={(e) => setInitialPrompt(e.target.value)}
+            placeholder="e.g. VoxAI, Priya, Kubernetes, Q4 OKRs"
+            maxLength={1000}
+          />
+        </div>
 
         <p className="text-xs leading-relaxed text-muted">
           Only upload recordings you have permission to use. VoxAI keeps audio private to your account.

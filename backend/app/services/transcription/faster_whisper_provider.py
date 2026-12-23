@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+from typing import Any
 
 from app.services.transcription.base import (
     TranscriptSegmentData,
@@ -87,9 +88,13 @@ class FasterWhisperProvider(TranscriptionProvider):
                 )
             return self._model
 
-    def transcribe(
+    def warmup(self) -> None:
+        """Load the model weights into memory ahead of the first request."""
+        self._load()
+
+    def _run_model(
         self,
-        audio_path: str,
+        audio_input: Any,
         *,
         language: str | None = None,
         initial_prompt: str | None = None,
@@ -106,7 +111,7 @@ class FasterWhisperProvider(TranscriptionProvider):
             use_previous = condition_on_previous_text
         try:
             segments_iter, info = model.transcribe(
-                audio_path,
+                audio_input,
                 language=resolved_language,
                 task="translate" if translate_to_english else "transcribe",
                 beam_size=effective_beam,
@@ -134,3 +139,63 @@ class FasterWhisperProvider(TranscriptionProvider):
             raise
         except Exception as exc:  # noqa: BLE001
             raise TranscriptionError(f"Whisper transcription failed: {exc}") from exc
+
+    def transcribe(
+        self,
+        audio_path: str,
+        *,
+        language: str | None = None,
+        initial_prompt: str | None = None,
+        translate_to_english: bool = False,
+        beam_size: int | None = None,
+        condition_on_previous_text: bool | None = None,
+    ) -> TranscriptionResult:
+        return self._run_model(
+            audio_path,
+            language=language,
+            initial_prompt=initial_prompt,
+            translate_to_english=translate_to_english,
+            beam_size=beam_size,
+            condition_on_previous_text=condition_on_previous_text,
+        )
+
+    def transcribe_pcm(
+        self,
+        pcm: bytes,
+        *,
+        sample_rate: int = 16000,
+        language: str | None = None,
+        initial_prompt: str | None = None,
+        beam_size: int | None = None,
+        condition_on_previous_text: bool | None = None,
+    ) -> TranscriptionResult:
+        """Transcribe raw PCM16 directly from an in-memory float32 NumPy buffer (zero disk I/O)."""
+        usable = len(pcm) - (len(pcm) % 2)
+        if usable <= 0:
+            return TranscriptionResult(segments=[], language=language, duration=0.0, provider=self.name)
+        try:
+            import numpy as np  # type: ignore
+
+            audio = np.frombuffer(pcm[:usable], dtype="<i2").astype(np.float32) / 32768.0
+            if sample_rate != 16000 and len(audio) > 1:
+                target_len = max(1, int(round(len(audio) * (16000 / sample_rate))))
+                xp = np.linspace(0.0, 1.0, num=len(audio), endpoint=False)
+                x = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
+                audio = np.interp(x, xp, audio).astype(np.float32)
+        except ImportError:
+            return super().transcribe_pcm(
+                pcm,
+                sample_rate=sample_rate,
+                language=language,
+                initial_prompt=initial_prompt,
+                beam_size=beam_size,
+                condition_on_previous_text=condition_on_previous_text,
+            )
+
+        return self._run_model(
+            audio,
+            language=language,
+            initial_prompt=initial_prompt,
+            beam_size=beam_size,
+            condition_on_previous_text=condition_on_previous_text,
+        )

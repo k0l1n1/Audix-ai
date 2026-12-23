@@ -6,6 +6,8 @@ from abc import ABC, abstractmethod
 
 import httpx
 
+from app.core.http import get_http_client
+
 
 class EmbeddingError(RuntimeError):
     pass
@@ -36,7 +38,7 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
             if self.model.startswith("text-embedding-3"):
                 payload["dimensions"] = self.dimensions
             try:
-                response = httpx.post(
+                response = get_http_client().post(
                     f"{self.base_url}/embeddings",
                     headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
                     json=payload,

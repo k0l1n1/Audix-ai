@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, undefer
 
 from app.db.models import ConversationMessage, Recording, Speaker, TranscriptSegment
 from app.services.embeddings.base import EmbeddingError, EmbeddingProvider, cosine_similarity
@@ -81,13 +81,14 @@ def retrieve_segments(
     embedder: EmbeddingProvider | None,
     top_k: int = DEFAULT_TOP_K,
 ) -> list[RetrievedSegment]:
-    segments = list(
-        db.scalars(
-            select(TranscriptSegment)
-            .where(TranscriptSegment.recording_id == recording.id)
-            .order_by(TranscriptSegment.start_time)
-        )
+    stmt = (
+        select(TranscriptSegment)
+        .where(TranscriptSegment.recording_id == recording.id)
+        .order_by(TranscriptSegment.start_time)
     )
+    if embedder is not None:
+        stmt = stmt.options(undefer(TranscriptSegment.embedding))
+    segments = list(db.scalars(stmt))
     if not segments:
         return []
 
@@ -95,6 +96,7 @@ def retrieve_segments(
     # speaker's segments when they exist (matched by label or renamed display name).
     wanted = _speaker_filter(question)
     pool = segments
+    matching_ids: set[str] = set()
     if wanted:
         speaker_rows = {
             s.id: (s.display_name or s.speaker_label)
@@ -108,10 +110,34 @@ def retrieve_segments(
         speaker_segments = [s for s in segments if s.speaker_id in matching_ids]
         if speaker_segments:
             pool = speaker_segments
+        else:
+            matching_ids = set()
 
     if embedder is not None and any(seg.embedding for seg in pool):
         try:
             query_vector = embedder.embed([question])[0]
+            # On PostgreSQL with pgvector, push cosine distance into SQL via HNSW index.
+            bind = db.get_bind()
+            if bind is not None and bind.dialect.name == "postgresql":
+                try:
+                    dist = TranscriptSegment.embedding.cosine_distance(query_vector)
+                    pg_stmt = select(TranscriptSegment).where(
+                        TranscriptSegment.recording_id == recording.id,
+                        TranscriptSegment.embedding.is_not(None),
+                    )
+                    if matching_ids:
+                        pg_stmt = pg_stmt.where(TranscriptSegment.speaker_id.in_(matching_ids))
+                    pg_rows = list(db.scalars(pg_stmt.order_by(dist).limit(top_k)))
+                    if pg_rows:
+                        return [
+                            RetrievedSegment(
+                                segment=row,
+                                score=cosine_similarity(query_vector, row.embedding or []),
+                            )
+                            for row in pg_rows
+                        ]
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("pgvector query fallback to Python cosine search: %s", exc)
             return vector_retrieve(pool, query_vector, top_k)
         except EmbeddingError as exc:
             logger.warning("Vector retrieval failed, using keyword retrieval: %s", exc)

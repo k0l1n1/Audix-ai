@@ -1,14 +1,16 @@
 "use client";
 
 /**
- * Browser microphone capture for live transcription.
+ * Browser microphone (+ optional tab/meeting audio) capture for live transcription.
  * - Captures raw PCM through an AudioWorklet, downsampled to 16 kHz Int16 mono.
  * - Records the whole session with MediaRecorder so it can be uploaded when the user stops.
  */
 export type CaptureOptions = {
   deviceId?: string;
+  includeSystemAudio?: boolean;
   onPcm: (pcm: Int16Array) => void;
   onLevel: (level: number) => void;
+  onChunk?: (chunk: Blob) => void;
   onRecorderError?: (message: string) => void;
 };
 
@@ -42,8 +44,11 @@ export function pickRecorderMime(): string {
 export class LiveCapture {
   private options: CaptureOptions;
   private stream: MediaStream | null = null;
+  private displayStream: MediaStream | null = null;
   private context: AudioContext | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
+  private displaySource: MediaStreamAudioSourceNode | null = null;
+  private mixedDestination: MediaStreamAudioDestinationNode | null = null;
   private worklet: AudioWorkletNode | null = null;
   private sink: GainNode | null = null;
   private recorder: MediaRecorder | null = null;
@@ -64,6 +69,10 @@ export class LiveCapture {
       !!navigator.mediaDevices?.getUserMedia &&
       typeof AudioContext !== "undefined"
     );
+  }
+
+  static isDisplayAudioSupported(): boolean {
+    return typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia;
   }
 
   static async listMicrophones(): Promise<MediaDeviceInfo[]> {
@@ -88,31 +97,60 @@ export class LiveCapture {
       track.addEventListener("ended", this.trackEndedHandler);
     }
 
-    // Full-session recorder for upload after stop.
-    this.recorderMime = pickRecorderMime();
-    try {
-      this.recorder = this.recorderMime
-        ? new MediaRecorder(this.stream, { mimeType: this.recorderMime })
-        : new MediaRecorder(this.stream);
-      this.recorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 0) this.chunks.push(event.data);
-      };
-      this.recorder.start(1000);
-    } catch {
-      this.recorder = null;
-      this.options.onRecorderError?.("This browser cannot record audio for upload. Live text still works.");
+    if (this.options.includeSystemAudio && navigator.mediaDevices?.getDisplayMedia) {
+      try {
+        const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        display.getVideoTracks().forEach((vt) => vt.stop());
+        if (display.getAudioTracks().length > 0) {
+          this.displayStream = display;
+          this.mimeType = `${this.mimeType} + tab audio`;
+        } else {
+          display.getTracks().forEach((t) => t.stop());
+          this.options.onRecorderError?.("No tab/system audio track was shared; recording microphone only.");
+        }
+      } catch {
+        this.options.onRecorderError?.("Tab/system audio sharing was cancelled; recording microphone only.");
+      }
     }
 
-    // PCM path for incremental transcription.
     this.context = new AudioContext();
     await this.context.audioWorklet.addModule("/pcm-worklet.js");
     this.source = this.context.createMediaStreamSource(this.stream);
     this.worklet = new AudioWorkletNode(this.context, "pcm-processor");
     this.sink = this.context.createGain();
-    this.sink.gain.value = 0; // keep the graph alive without playing audio back
+    this.sink.gain.value = 0;
+
+    let recordStream: MediaStream = this.stream;
+    if (this.displayStream) {
+      this.displaySource = this.context.createMediaStreamSource(this.displayStream);
+      this.mixedDestination = this.context.createMediaStreamDestination();
+      this.source.connect(this.mixedDestination);
+      this.displaySource.connect(this.mixedDestination);
+      this.displaySource.connect(this.worklet);
+      recordStream = this.mixedDestination.stream;
+    }
+
     this.source.connect(this.worklet);
     this.worklet.connect(this.sink);
     this.sink.connect(this.context.destination);
+
+    // Full-session recorder for upload after stop.
+    this.recorderMime = pickRecorderMime();
+    try {
+      this.recorder = this.recorderMime
+        ? new MediaRecorder(recordStream, { mimeType: this.recorderMime })
+        : new MediaRecorder(recordStream);
+      this.recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          this.chunks.push(event.data);
+          this.options.onChunk?.(event.data);
+        }
+      };
+      this.recorder.start(2000);
+    } catch {
+      this.recorder = null;
+      this.options.onRecorderError?.("This browser cannot record audio for upload. Live text still works.");
+    }
 
     const sampleRate = this.context.sampleRate;
     this.worklet.port.onmessage = (event: MessageEvent<Float32Array>) => {
@@ -168,16 +206,20 @@ export class LiveCapture {
     const track = this.stream?.getAudioTracks()[0];
     if (track && this.trackEndedHandler) track.removeEventListener("ended", this.trackEndedHandler);
     this.stream?.getTracks().forEach((t) => t.stop());
-    this.worklet && (this.worklet.port.onmessage = null);
+    this.displayStream?.getTracks().forEach((t) => t.stop());
+    if (this.worklet) this.worklet.port.onmessage = null;
     try {
       await this.context?.close();
     } catch {
       // ignore
     }
     this.stream = null;
+    this.displayStream = null;
     this.context = null;
     this.recorder = null;
     this.source = null;
+    this.displaySource = null;
+    this.mixedDestination = null;
     this.worklet = null;
     this.sink = null;
     return blob;

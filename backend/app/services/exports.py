@@ -5,7 +5,7 @@ import csv
 import io
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from xml.sax.saxutils import escape
 
 from app.services.formatting import (
@@ -118,7 +118,7 @@ def build_json(recording, segments, speakers, summary, actions) -> bytes:
             }
             for a in actions
         ],
-        "exported_at": datetime.utcnow().isoformat(),
+        "exported_at": datetime.now(timezone.utc).isoformat(),
     }
     return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
 

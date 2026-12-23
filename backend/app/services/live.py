@@ -156,26 +156,16 @@ class LiveTranscriber:
         that overlap already-committed audio have repeated leading words removed. The
         final (flush) pass keeps everything new.
         """
-        import os
-
         if not pcm:
             return []
-        path = self._pcm_to_wav(pcm)
-        try:
-            result = self.transcriber.transcribe(
-                path,
-                language=self.detected_language,
-                initial_prompt=self.initial_prompt,
-                beam_size=self.beam_size,
-                condition_on_previous_text=False,
-            )
-        except TranscriptionError:
-            raise
-        finally:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+        result = self.transcriber.transcribe_pcm(
+            pcm,
+            sample_rate=self.sample_rate,
+            language=self.detected_language,
+            initial_prompt=self.initial_prompt,
+            beam_size=self.beam_size,
+            condition_on_previous_text=False,
+        )
 
         if result.language and not self.detected_language:
             self.detected_language = result.language

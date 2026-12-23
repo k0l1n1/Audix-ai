@@ -3,13 +3,16 @@ import type {
   ChatMessage,
   ChatResponse,
   Folder,
+  GlobalActionItem,
   Health,
   MeetingSummary,
   Recording,
   RecordingDetail,
   RecordingListItem,
+  SearchMatch,
   Speaker,
   Stats,
+  SummaryTemplate,
   TokenResponse,
   TranscriptSegment,
   User,
@@ -122,6 +125,7 @@ export type UploadInput = {
   language?: string;
   targetLanguage?: string;
   folderId?: string;
+  initialPrompt?: string;
 };
 
 export const api = {
@@ -141,9 +145,13 @@ export const api = {
   },
   deleteAccount: () => request<{ message: string }>("/api/auth/account", { method: "DELETE" }),
 
-  // --- Meta ---
+  // --- Meta & Global Search ---
   health: () => request<Health>("/api/health", { auth: false }),
   stats: () => request<Stats>("/api/stats"),
+  searchLibrary: (q: string, limit = 20) => {
+    const search = new URLSearchParams({ q, limit: String(limit) });
+    return request<SearchMatch[]>(`/api/search?${search.toString()}`);
+  },
 
   // --- Recordings ---
   listRecordings: (params: Record<string, string | number | undefined> = {}) => {
@@ -161,18 +169,34 @@ export const api = {
     if (input.language && input.language !== "auto") form.append("language", input.language);
     if (input.targetLanguage) form.append("target_language", input.targetLanguage);
     if (input.folderId) form.append("folder_id", input.folderId);
+    if (input.initialPrompt) form.append("initial_prompt", input.initialPrompt);
     return request<Recording>("/api/recordings", { method: "POST", form: true, body: form });
   },
   getRecording: (id: string) => request<RecordingDetail>(`/api/recordings/${id}`),
-  updateRecording: (id: string, data: Partial<Pick<Recording, "title" | "folder_id" | "tags" | "target_language" | "category">>) =>
-    request<Recording>(`/api/recordings/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
+  updateRecording: (
+    id: string,
+    data: Partial<Pick<Recording, "title" | "folder_id" | "tags" | "target_language" | "category" | "initial_prompt">>,
+  ) => request<Recording>(`/api/recordings/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
   deleteRecording: (id: string) => request<{ message: string }>(`/api/recordings/${id}`, { method: "DELETE" }),
   reprocessRecording: (id: string) => request<Recording>(`/api/recordings/${id}/process`, { method: "POST" }),
+  analyzeRecording: (id: string, template: SummaryTemplate = "general") =>
+    request<RecordingDetail>(`/api/recordings/${id}/analyze`, {
+      method: "POST",
+      body: JSON.stringify({ template }),
+    }),
   translateRecording: (id: string, language: string) =>
     request<{ message: string }>(`/api/recordings/${id}/translate`, {
       method: "POST",
       body: JSON.stringify({ language }),
     }),
+  audioStreamUrl: (id: string) => {
+    const token = tokenStore.get() || "";
+    return `${API_URL}/api/recordings/${id}/audio?token=${encodeURIComponent(token)}`;
+  },
+  recordingEventsUrl: (id: string) => {
+    const token = tokenStore.get() || "";
+    return `${API_URL}/api/recordings/${id}/events?token=${encodeURIComponent(token)}`;
+  },
   getAudioBlob: async (id: string) => {
     const res = await blobRequest(`/api/recordings/${id}/audio`);
     return res.blob();
@@ -195,6 +219,11 @@ export const api = {
     id: string,
     data: Partial<Pick<TranscriptSegment, "original_text" | "translated_text" | "speaker_id" | "start_time" | "end_time">>,
   ) => request<TranscriptSegment>(`/api/segments/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
+  splitSegment: (id: string, splitAt: number) =>
+    request<TranscriptSegment[]>(`/api/segments/${id}/split`, {
+      method: "POST",
+      body: JSON.stringify({ split_at: splitAt }),
+    }),
   deleteSegment: (id: string) => request<{ message: string }>(`/api/segments/${id}`, { method: "DELETE" }),
   createSegment: (
     recordingId: string,
@@ -204,11 +233,24 @@ export const api = {
   // --- Speakers ---
   createSpeaker: (recordingId: string, data: { speaker_label: string; display_name?: string }) =>
     request<Speaker>(`/api/recordings/${recordingId}/speakers`, { method: "POST", body: JSON.stringify(data) }),
+  mergeSpeakers: (recordingId: string, sourceSpeakerId: string, targetSpeakerId: string) =>
+    request<Speaker>(`/api/recordings/${recordingId}/speakers/merge`, {
+      method: "POST",
+      body: JSON.stringify({ source_speaker_id: sourceSpeakerId, target_speaker_id: targetSpeakerId }),
+    }),
   updateSpeaker: (id: string, data: { display_name: string | null }) =>
     request<Speaker>(`/api/speakers/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
   deleteSpeaker: (id: string) => request<{ message: string }>(`/api/speakers/${id}`, { method: "DELETE" }),
 
   // --- Action items ---
+  listAllActionItems: (params: Record<string, string | number | undefined> = {}) => {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== "") search.set(key, String(value));
+    });
+    const query = search.toString();
+    return request<GlobalActionItem[]>(`/api/action-items${query ? `?${query}` : ""}`);
+  },
   createActionItem: (
     recordingId: string,
     data: {

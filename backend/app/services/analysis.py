@@ -1,7 +1,9 @@
-"""Meeting analysis: summaries, topics, decisions, action items (LLM structured output)."""
+"""Meeting analysis: summaries, topics, decisions, action items (single-pass or map-reduce for long transcripts)."""
 from __future__ import annotations
 
+import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -12,7 +14,16 @@ from app.services.llm.base import LLMError, LLMProvider, extract_json
 logger = logging.getLogger(__name__)
 
 MAX_TRANSCRIPT_CHARS = 48_000
+CHUNK_TARGET_CHARS = 36_000
 _PLACEHOLDERS = {"not mentioned", "not specified", "unknown", "none", "n/a", "na", "null", "-", "tbd?"}
+
+TEMPLATE_GUIDANCE: dict[str, str] = {
+    "general": "",
+    "standup": "\nTemplate focus (Engineering Standup): emphasise completed updates, today's plan, blockers under 'problems', and ownership in action items.",
+    "client-call": "\nTemplate focus (Client Call): emphasise client requirements, commitments, pricing/timeline agreements under 'decisions', risks under 'problems', and follow-ups.",
+    "interview": "\nTemplate focus (Interview): emphasise candidate/interviewee strengths and signals under 'key_points', gaps or risks under 'problems', and hiring/follow-up questions under 'open_questions'.",
+    "1on1": "\nTemplate focus (1:1 Check-in): emphasise feedback, coaching themes, career/project blockers under 'problems', and mutual commitments under 'action_items'.",
+}
 
 
 def _clean_optional(value: Any) -> str | None:
@@ -164,14 +175,25 @@ def transcript_for_analysis(segments: list, speakers: dict[str, str]) -> str:
     return text
 
 
-def analyze_transcript(llm: LLMProvider, transcript_text: str) -> MeetingAnalysis:
-    if not transcript_text.strip():
-        raise LLMError("Cannot analyse an empty transcript.")
-    user_prompt = (
-        "Analyse this transcript and return the JSON object described in the instructions.\n\n"
-        f"TRANSCRIPT (timestamps are [MM:SS]):\n{transcript_text}"
-    )
-    raw = llm.complete(system=ANALYSIS_SYSTEM_PROMPT, user=user_prompt, json_mode=True, max_tokens=3000)
+def _split_lines_into_chunks(lines: list[str], chunk_chars: int = CHUNK_TARGET_CHARS) -> list[str]:
+    chunks: list[str] = []
+    current: list[str] = []
+    size = 0
+    for line in lines:
+        line_len = len(line) + 1
+        if current and size + line_len > chunk_chars:
+            chunks.append("\n".join(current))
+            # Keep 2-line overlap so cross-boundary decisions aren't split blindly.
+            current = current[-2:]
+            size = sum(len(x) + 1 for x in current)
+        current.append(line)
+        size += line_len
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
+
+
+def _validate_analysis(raw: str) -> MeetingAnalysis:
     data = extract_json(raw)
     try:
         analysis = MeetingAnalysis.model_validate(data)
@@ -181,9 +203,68 @@ def analyze_transcript(llm: LLMProvider, transcript_text: str) -> MeetingAnalysi
         analysis.short_summary = _fallback_short_summary(analysis)
     if not analysis.detailed_summary:
         analysis.detailed_summary = analysis.short_summary
-    # Keep the source timestamps inside the recording bounds.
     analysis.action_items = [item for item in analysis.action_items if item.title.strip()]
     return analysis
+
+
+def analyze_transcript(llm: LLMProvider, transcript_text: str, *, template: str = "general") -> MeetingAnalysis:
+    if not transcript_text.strip():
+        raise LLMError("Cannot analyse an empty transcript.")
+    system = ANALYSIS_SYSTEM_PROMPT + TEMPLATE_GUIDANCE.get(template, "")
+    user_prompt = (
+        "Analyse this transcript and return the JSON object described in the instructions.\n\n"
+        f"TRANSCRIPT (timestamps are [MM:SS]):\n{transcript_text}"
+    )
+    raw = llm.complete(system=system, user=user_prompt, json_mode=True, max_tokens=3000)
+    return _validate_analysis(raw)
+
+
+def analyze_long_transcript(
+    llm: LLMProvider,
+    segments: list,
+    speakers: dict[str, str],
+    *,
+    template: str = "general",
+) -> MeetingAnalysis:
+    """Analyse full transcripts without dropping middle sections on multi-hour recordings."""
+    lines = build_transcript_lines(segments, speakers)
+    if not lines:
+        raise LLMError("Cannot analyse an empty transcript.")
+    full_text = "\n".join(lines)
+    if len(full_text) <= MAX_TRANSCRIPT_CHARS:
+        return analyze_transcript(llm, full_text, template=template)
+
+    chunks = _split_lines_into_chunks(lines)
+    logger.info("Running map-reduce analysis across %d transcript chunks (%d chars)", len(chunks), len(full_text))
+
+    with ThreadPoolExecutor(max_workers=min(3, len(chunks)), thread_name_prefix="voxai-map") as pool:
+        partials = list(
+            pool.map(lambda chunk: analyze_transcript(llm, chunk, template=template), chunks)
+        )
+
+    # Synthesize chunk analyses into a single unified report without discarding middle items.
+    serialized_parts = [
+        {
+            "part": idx + 1,
+            "summary": p.short_summary,
+            "topics": p.topics,
+            "key_points": p.key_points,
+            "decisions": p.decisions,
+            "problems": p.problems,
+            "open_questions": p.open_questions,
+            "announcements": p.announcements,
+            "action_items": [item.model_dump() for item in p.action_items],
+        }
+        for idx, p in enumerate(partials)
+    ]
+    synthesis_prompt = (
+        "Combine these consecutive part analyses of a single long conversation into one cohesive JSON report. "
+        "Deduplicate repeated topics or tasks while keeping all distinct facts, names, deadlines and timestamps.\n\n"
+        f"PART ANALYSES:\n{json.dumps(serialized_parts, ensure_ascii=False)}"
+    )
+    system = ANALYSIS_SYSTEM_PROMPT + TEMPLATE_GUIDANCE.get(template, "")
+    raw = llm.complete(system=system, user=synthesis_prompt[:MAX_TRANSCRIPT_CHARS], json_mode=True, max_tokens=3000)
+    return _validate_analysis(raw)
 
 
 def _fallback_short_summary(analysis: MeetingAnalysis) -> str:
@@ -197,6 +278,7 @@ def _fallback_short_summary(analysis: MeetingAnalysis) -> str:
 __all__ = [
     "ExtractedActionItem",
     "MeetingAnalysis",
+    "analyze_long_transcript",
     "analyze_transcript",
     "transcript_for_analysis",
     "format_timestamp",

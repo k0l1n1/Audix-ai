@@ -1,9 +1,11 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Bell,
+  Check,
+  Copy,
   FileText,
   HelpCircle,
   Lightbulb,
@@ -13,7 +15,8 @@ import {
   Sparkles,
   Tags,
 } from "lucide-react";
-import type { MeetingSummary } from "@/lib/types";
+import { formatDuration } from "@/lib/format";
+import type { MeetingSummary, RecordingDetail, SummaryTemplate } from "@/lib/types";
 import type { TabProps } from "./shared";
 
 type SectionKey = "topics" | "key_points" | "decisions" | "problems" | "open_questions" | "announcements";
@@ -27,17 +30,75 @@ const SECTIONS: { key: SectionKey; label: string; icon: ReactNode; accent?: bool
   { key: "announcements", label: "Announcements", icon: <Bell className="h-4 w-4" /> },
 ];
 
+const TEMPLATES: { value: SummaryTemplate; label: string }[] = [
+  { value: "general", label: "General meeting" },
+  { value: "standup", label: "Engineering standup" },
+  { value: "client-call", label: "Client call" },
+  { value: "interview", label: "Interview" },
+  { value: "1on1", label: "1:1 check-in" },
+];
+
 function sectionItems(summary: MeetingSummary, key: SectionKey): string[] {
   const value = summary[key];
   return Array.isArray(value) ? value.map((item) => String(item)) : [];
+}
+
+function buildMarkdownReport(rec: RecordingDetail, summary: MeetingSummary): string {
+  const lines: string[] = [`# ${rec.title}`, ""];
+  lines.push("## Summary", summary.short_summary, "");
+  if (summary.detailed_summary && summary.detailed_summary !== summary.short_summary) {
+    lines.push("## Detailed Notes", summary.detailed_summary, "");
+  }
+  for (const sec of SECTIONS) {
+    const items = sectionItems(summary, sec.key);
+    if (items.length) {
+      lines.push(`## ${sec.label}`, ...items.map((item) => `- ${item}`), "");
+    }
+  }
+  if (rec.action_items.length) {
+    lines.push("## Action Items");
+    for (const a of rec.action_items) {
+      const box = a.status === "completed" ? "[x]" : "[ ]";
+      const meta = [
+        a.assigned_to ? `@${a.assigned_to}` : null,
+        a.deadline ? `due ${a.deadline}` : null,
+        a.source_timestamp !== null && a.source_timestamp !== undefined ? formatDuration(a.source_timestamp) : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      lines.push(`- ${box} **${a.title}**${meta ? ` (${meta})` : ""}`);
+    }
+    lines.push("");
+  }
+  return lines.join("\n");
 }
 
 export function SummaryTab({
   rec,
   onReprocess,
   reprocessing,
-}: TabProps & { onReprocess: () => void; reprocessing: boolean }) {
+  onAnalyzeOnly,
+  analyzing,
+}: TabProps & {
+  onReprocess: () => void;
+  reprocessing: boolean;
+  onAnalyzeOnly: (template: SummaryTemplate) => void;
+  analyzing: boolean;
+}) {
+  const [template, setTemplate] = useState<SummaryTemplate>("general");
+  const [copied, setCopied] = useState(false);
   const summary = rec.summary;
+
+  const copyMarkdown = async () => {
+    if (!summary) return;
+    try {
+      await navigator.clipboard.writeText(buildMarkdownReport(rec, summary));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
 
   if (!summary) {
     return (
@@ -48,14 +109,35 @@ export function SummaryTab({
         <p className="mt-4 font-medium text-ink">No AI summary yet</p>
         <p className="mt-1 max-w-md text-sm leading-relaxed text-muted">
           {rec.status === "completed"
-            ? "Summaries need an LLM. If the server has no LLM key configured, set OPENAI_API_KEY and LLM_PROVIDER=openai on the backend, then run the analysis again."
+            ? "Summaries need an LLM. If the server has no LLM key configured, set OPENAI_API_KEY and LLM_PROVIDER=openai on the backend, then run the analysis."
             : "The summary will appear here after processing finishes."}
         </p>
         {rec.status === "completed" && (
-          <button type="button" className="btn btn-gold mt-5" onClick={onReprocess} disabled={reprocessing}>
-            {reprocessing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-            {reprocessing ? "Queuing…" : "Run AI analysis"}
-          </button>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+            <select
+              className="input w-auto"
+              value={template}
+              onChange={(e) => setTemplate(e.target.value as SummaryTemplate)}
+              aria-label="Summary template"
+            >
+              {TEMPLATES.map((t) => (
+                <option key={t.value} value={t.value}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+            {rec.segments.length > 0 ? (
+              <button type="button" className="btn btn-gold" onClick={() => onAnalyzeOnly(template)} disabled={analyzing}>
+                {analyzing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                {analyzing ? "Analysing…" : "Run AI analysis"}
+              </button>
+            ) : (
+              <button type="button" className="btn btn-gold" onClick={onReprocess} disabled={reprocessing}>
+                {reprocessing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+                {reprocessing ? "Queuing…" : "Run AI analysis"}
+              </button>
+            )}
+          </div>
         )}
       </div>
     );
@@ -63,6 +145,39 @@ export function SummaryTab({
 
   return (
     <div className="space-y-5">
+      {/* Actions toolbar */}
+      <div className="card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            className="input w-auto py-1.5 text-xs"
+            value={template}
+            onChange={(e) => setTemplate(e.target.value as SummaryTemplate)}
+            aria-label="Summary template"
+          >
+            {TEMPLATES.map((t) => (
+              <option key={t.value} value={t.value}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => onAnalyzeOnly(template)}
+            disabled={analyzing || rec.segments.length === 0}
+            title="Re-run AI analysis using your edited transcript and speaker names"
+          >
+            {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+            {analyzing ? "Refreshing…" : "Regenerate summary"}
+          </button>
+        </div>
+
+        <button type="button" className="btn btn-subtle btn-sm self-start sm:self-auto" onClick={() => void copyMarkdown()}>
+          {copied ? <Check className="h-3.5 w-3.5 text-[#276b3a]" /> : <Copy className="h-3.5 w-3.5" />}
+          {copied ? "Copied Markdown" : "Copy as Markdown"}
+        </button>
+      </div>
+
       <section className="card overflow-hidden">
         <div className="border-b border-line bg-gradient-to-br from-white to-gold-soft/40 px-6 py-6">
           <p className="eyebrow inline-flex items-center gap-1.5">

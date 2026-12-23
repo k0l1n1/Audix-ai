@@ -1,14 +1,16 @@
-"""Processing pipeline: audio -> transcript -> speakers -> translation -> AI analysis -> embeddings."""
+"""Processing pipeline: audio -> transcript -> speakers -> parallel(embeddings, translation, AI analysis)."""
 from __future__ import annotations
 
 import logging
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.config import settings
 from app.db.database import SessionLocal
 from app.db.models import (
     ActionItem,
@@ -17,7 +19,7 @@ from app.db.models import (
     Speaker,
     TranscriptSegment,
 )
-from app.services.analysis import analyze_transcript, transcript_for_analysis
+from app.services.analysis import analyze_long_transcript
 from app.services.audio import AudioError, convert_to_wav, probe_duration
 from app.services.diarization.base import DiarizationTurn, SpeakerDiarizationProvider, assign_speakers
 from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
@@ -58,19 +60,31 @@ class PipelineDeps:
         )
 
 
+def compute_word_count(segments: list[TranscriptSegment]) -> int:
+    return sum(len((s.original_text or "").split()) for s in segments)
+
+
 def _set_progress(db: Session, rec: Recording, progress: int) -> None:
     rec.progress = progress
     db.commit()
 
 
+def _compute_embeddings(texts: list[str], embedder: EmbeddingProvider | None) -> list[list[float]] | None:
+    if embedder is None or not texts:
+        return None
+    vectors: list[list[float]] = []
+    for start in range(0, len(texts), EMBED_BATCH):
+        vectors.extend(embedder.embed(texts[start : start + EMBED_BATCH]))
+    return vectors
+
+
 def _embed_segments(segments: list[TranscriptSegment], embedder: EmbeddingProvider | None) -> None:
     if embedder is None or not segments:
         return
-    texts = [seg.original_text for seg in segments]
     try:
-        for start in range(0, len(texts), EMBED_BATCH):
-            vectors = embedder.embed(texts[start : start + EMBED_BATCH])
-            for seg, vector in zip(segments[start : start + EMBED_BATCH], vectors):
+        vectors = _compute_embeddings([seg.original_text for seg in segments], embedder)
+        if vectors is not None:
+            for seg, vector in zip(segments, vectors):
                 seg.embedding = vector
     except EmbeddingError as exc:
         logger.warning("Embedding generation failed; chat will use keyword search: %s", exc)
@@ -78,7 +92,7 @@ def _embed_segments(segments: list[TranscriptSegment], embedder: EmbeddingProvid
             seg.embedding = None
 
 
-def _apply_analysis(db: Session, rec: Recording, analysis, speakers: dict[str, str]) -> None:
+def _apply_analysis(db: Session, rec: Recording, analysis, speakers: dict[str, str]) -> None:  # noqa: ARG001
     summary = db.scalars(select_summary(rec.id)).first()
     if summary is None:
         summary = MeetingSummary(recording_id=rec.id)
@@ -118,8 +132,6 @@ def _apply_analysis(db: Session, rec: Recording, analysis, speakers: dict[str, s
 
 
 def select_summary(recording_id: str):
-    from sqlalchemy import select
-
     return select(MeetingSummary).where(MeetingSummary.recording_id == recording_id)
 
 
@@ -153,7 +165,59 @@ def run_pipeline(
                 db.commit()
 
 
-def _process(recording_id: str, db_factory: sessionmaker, deps: PipelineDeps, *, translate: bool, analyze: bool) -> None:
+def _transcribe_and_diarize(
+    wav_path: Path,
+    *,
+    deps: PipelineDeps,
+    language: str | None,
+    initial_prompt: str | None,
+) -> tuple[object, list[DiarizationTurn], str | None]:
+    """Run Whisper and diarization concurrently when diarization is active and CPU-safe."""
+    use_diarizer = getattr(deps.diarizer, "name", "single") != "single"
+    can_parallel = use_diarizer and settings.whisper_device != "cuda"
+
+    if can_parallel:
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="voxai-asr") as pool:
+            t_fut = pool.submit(
+                deps.transcriber.transcribe,
+                str(wav_path),
+                language=language,
+                initial_prompt=initial_prompt,
+            )
+            d_fut = pool.submit(deps.diarizer.diarize, str(wav_path))
+            transcription = t_fut.result()
+            diar_warning: str | None = None
+            turns: list[DiarizationTurn] = []
+            try:
+                turns = d_fut.result()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Diarization failed: %s", exc)
+                diar_warning = f"Speaker detection was skipped: {exc}"
+            return transcription, turns, diar_warning
+
+    transcription = deps.transcriber.transcribe(
+        str(wav_path),
+        language=language,
+        initial_prompt=initial_prompt,
+    )
+    diar_warning = None
+    turns = []
+    try:
+        turns = deps.diarizer.diarize(str(wav_path))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Diarization failed: %s", exc)
+        diar_warning = f"Speaker detection was skipped: {exc}"
+    return transcription, turns, diar_warning
+
+
+def _process(
+    recording_id: str,
+    db_factory: sessionmaker,
+    deps: PipelineDeps,
+    *,
+    translate: bool,
+    analyze: bool,
+) -> None:
     with db_factory() as db:
         rec = db.get(Recording, recording_id)
         if rec is None:
@@ -180,26 +244,25 @@ def _process(recording_id: str, db_factory: sessionmaker, deps: PipelineDeps, *,
             if probed > 0:
                 rec.duration = probed
 
-            # --- Speech recognition (auto language detection) ---
+            # --- Speech recognition + speaker diarization ---
             try:
-                transcription = deps.transcriber.transcribe(str(wav_path), language=rec.language or None)
+                transcription, turns, diar_warning = _transcribe_and_diarize(
+                    wav_path,
+                    deps=deps,
+                    language=rec.language or None,
+                    initial_prompt=rec.initial_prompt,
+                )
             except TranscriptionError as exc:
                 raise PipelineError(str(exc)) from exc
+
+            if diar_warning:
+                warnings.append(diar_warning)
             if transcription.language:
                 rec.language = transcription.language.lower()[:16]
             if transcription.duration > 0:
                 rec.duration = transcription.duration
             if not transcription.segments:
                 raise PipelineError("No speech was detected in this audio.")
-            _set_progress(db, rec, 35)
-
-            # --- Speaker diarization (fallback to one speaker on failure) ---
-            turns = []
-            try:
-                turns = deps.diarizer.diarize(str(wav_path))
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Diarization failed for %s: %s", recording_id, exc)
-                warnings.append(f"Speaker detection was skipped: {exc}")
             _set_progress(db, rec, 50)
 
             # --- Persist speakers + segments (replace old ones on reprocess) ---
@@ -207,7 +270,6 @@ def _process(recording_id: str, db_factory: sessionmaker, deps: PipelineDeps, *,
             db.execute(delete(Speaker).where(Speaker.recording_id == rec.id))
             db.flush()
 
-            # Normalise provider labels (e.g. SPEAKER_00) to Speaker 1..N by first appearance.
             label_map: dict[str, str] = {}
             normalized: list[DiarizationTurn] = []
             for turn in turns:
@@ -248,53 +310,118 @@ def _process(recording_id: str, db_factory: sessionmaker, deps: PipelineDeps, *,
                 segments.append(row)
             db.flush()
             rec.segments = segments  # type: ignore[assignment]
+            rec.word_count = compute_word_count(segments)
             db.commit()
             _set_progress(db, rec, 60)
 
-            # --- Embeddings for semantic chat search ---
-            _embed_segments(segments, deps.embedder)
-            db.commit()
-            _set_progress(db, rec, 70)
-
             speakers_map = {s.id: (s.display_name or s.speaker_label) for s in speaker_rows.values()}
+            texts = [s.original_text for s in segments]
+            should_translate = bool(
+                translate
+                and rec.target_language
+                and deps.llm is not None
+                and not same_language(rec.language, rec.target_language)
+            )
+            should_analyze = bool(analyze and deps.llm is not None)
+            if analyze and deps.llm is None:
+                warnings.append(
+                    "AI summary and action items were skipped: no LLM is configured "
+                    "(set OPENAI_API_KEY and LLM_PROVIDER)."
+                )
 
-            # --- Translation ---
-            if translate and rec.target_language and deps.llm is not None:
-                if not same_language(rec.language, rec.target_language):
+            # --- Run embeddings, translation, and AI analysis concurrently (DB writes happen back on this thread) ---
+            with ThreadPoolExecutor(max_workers=3, thread_name_prefix="voxai-post") as pool:
+                embed_fut = (
+                    pool.submit(_compute_embeddings, texts, deps.embedder)
+                    if deps.embedder is not None and texts
+                    else None
+                )
+                trans_fut = (
+                    pool.submit(translate_texts, deps.llm, texts, rec.target_language)  # type: ignore[arg-type]
+                    if should_translate
+                    else None
+                )
+                analysis_fut = (
+                    pool.submit(analyze_long_transcript, deps.llm, segments, speakers_map)  # type: ignore[arg-type]
+                    if should_analyze
+                    else None
+                )
+
+                if embed_fut is not None:
                     try:
-                        translated = translate_texts(
-                            deps.llm, [s.original_text for s in segments], rec.target_language
-                        )
+                        vectors = embed_fut.result()
+                        if vectors is not None:
+                            for seg, vector in zip(segments, vectors):
+                                seg.embedding = vector
+                    except EmbeddingError as exc:
+                        logger.warning("Embedding generation failed; chat will use keyword search: %s", exc)
+                        for seg in segments:
+                            seg.embedding = None
+
+                if trans_fut is not None:
+                    try:
+                        translated = trans_fut.result()
                         for seg, text in zip(segments, translated):
                             seg.translated_text = text
-                        db.commit()
                     except LLMError as exc:
                         logger.warning("Translation failed for %s: %s", recording_id, exc)
                         warnings.append(f"Translation failed: {exc}")
-            _set_progress(db, rec, 80)
 
-            # --- AI summary + action items ---
-            if analyze:
-                if deps.llm is None:
-                    warnings.append(
-                        "AI summary and action items were skipped: no LLM is configured "
-                        "(set OPENAI_API_KEY and LLM_PROVIDER)."
-                    )
-                else:
-                    transcript_text = transcript_for_analysis(segments, speakers_map)
+                if analysis_fut is not None:
                     try:
-                        analysis = analyze_transcript(deps.llm, transcript_text)
+                        analysis = analysis_fut.result()
                         _apply_analysis(db, rec, analysis, speakers_map)
-                        db.commit()
                     except LLMError as exc:
                         logger.warning("Analysis failed for %s: %s", recording_id, exc)
                         warnings.append(f"AI analysis failed: {exc}")
+
             _set_progress(db, rec, 95)
 
         rec.status = "completed"
         rec.progress = 100
         rec.error = "; ".join(warnings) if warnings else None
         db.commit()
+
+
+def analyze_existing_recording(
+    db: Session,
+    rec: Recording,
+    *,
+    llm: LLMProvider | None,
+    embedder: EmbeddingProvider | None = None,
+    template: str = "general",
+) -> None:
+    """Re-run AI summary, action items, and missing embeddings on the existing edited transcript."""
+    if llm is None:
+        raise LLMError("AI analysis needs an LLM provider. Set OPENAI_API_KEY and LLM_PROVIDER.")
+    segments = sorted(rec.segments, key=lambda s: (s.start_time, s.segment_index))
+    if not segments:
+        raise PipelineError("This recording has no transcript segments to analyse.")
+
+    speakers_map = {s.id: (s.display_name or s.speaker_label) for s in rec.speakers}
+    missing_embed = [s for s in segments if not s.embedding]
+
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="voxai-analyze") as pool:
+        analysis_fut = pool.submit(analyze_long_transcript, llm, segments, speakers_map, template=template)
+        embed_fut = (
+            pool.submit(_compute_embeddings, [s.original_text for s in missing_embed], embedder)
+            if embedder is not None and missing_embed
+            else None
+        )
+        analysis = analysis_fut.result()
+        if embed_fut is not None:
+            try:
+                vectors = embed_fut.result()
+                if vectors is not None:
+                    for seg, vector in zip(missing_embed, vectors):
+                        seg.embedding = vector
+            except EmbeddingError as exc:
+                logger.warning("Embedding refresh skipped: %s", exc)
+
+    _apply_analysis(db, rec, analysis, speakers_map)
+    rec.word_count = compute_word_count(segments)
+    rec.error = None
+    db.commit()
 
 
 def translate_recording(
@@ -321,6 +448,8 @@ def translate_recording(
 __all__ = [
     "PipelineDeps",
     "PipelineError",
+    "analyze_existing_recording",
+    "compute_word_count",
     "run_pipeline",
     "translate_recording",
     "format_timestamp",

@@ -205,11 +205,22 @@ function DashboardContent() {
                   icon: <CheckSquare className="h-4 w-4" />,
                   label: "Pending action items",
                   value: formatCount(stats?.pending_action_items ?? 0),
-                  hint: stats?.pending_action_items ? "Open the recording to mark them done" : "Nothing waiting for you",
+                  hint: stats?.pending_action_items ? "Open Action Items to manage tasks" : "Nothing waiting for you",
                   accent: (stats?.pending_action_items ?? 0) > 0,
+                  href: "/tasks",
                 },
               ] as const
-            ).map((card) => <StatCard key={card.label} {...card} />)}
+            ).map((card) => (
+              <div key={card.label} className="contents">
+                {"href" in card && card.href ? (
+                  <Link href={card.href} className="block transition-transform hover:-translate-y-0.5">
+                    <StatCard icon={card.icon} label={card.label} value={card.value} hint={card.hint} accent={card.accent} />
+                  </Link>
+                ) : (
+                  <StatCard icon={card.icon} label={card.label} value={card.value} hint={card.hint} accent={"accent" in card ? card.accent : false} />
+                )}
+              </div>
+            ))}
       </section>
 
       {/* First-run help */}

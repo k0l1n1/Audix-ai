@@ -18,7 +18,7 @@ import {
 import { Notice } from "@/components/Notice";
 import { ApiError, api } from "@/lib/api";
 import { formatDateTime, formatDuration, languageLabel } from "@/lib/format";
-import type { Folder } from "@/lib/types";
+import type { Folder, SummaryTemplate } from "@/lib/types";
 import { parseTags, speakerNameMap, type TabProps } from "./shared";
 
 export function OverviewTab({
@@ -27,16 +27,21 @@ export function OverviewTab({
   folders,
   onReprocess,
   reprocessing,
+  onAnalyzeOnly,
+  analyzing,
   onRequestDelete,
 }: TabProps & {
   folders: Folder[];
   onReprocess: () => void;
   reprocessing: boolean;
+  onAnalyzeOnly: (template: SummaryTemplate) => void;
+  analyzing: boolean;
   onRequestDelete: () => void;
 }) {
   const [title, setTitle] = useState(rec.title);
   const [folderId, setFolderId] = useState(rec.folder_id || "");
   const [tagsInput, setTagsInput] = useState(rec.tags.join(", "));
+  const [promptInput, setPromptInput] = useState(rec.initial_prompt || "");
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -45,10 +50,14 @@ export function OverviewTab({
     setTitle(rec.title);
     setFolderId(rec.folder_id || "");
     setTagsInput(rec.tags.join(", "));
-  }, [rec.id, rec.title, rec.folder_id, rec.tags]);
+    setPromptInput(rec.initial_prompt || "");
+  }, [rec.id, rec.title, rec.folder_id, rec.tags, rec.initial_prompt]);
 
   const dirty =
-    title.trim() !== rec.title || (folderId || null) !== (rec.folder_id || null) || tagsInput !== rec.tags.join(", ");
+    title.trim() !== rec.title ||
+    (folderId || null) !== (rec.folder_id || null) ||
+    tagsInput !== rec.tags.join(", ") ||
+    promptInput.trim() !== (rec.initial_prompt || "");
 
   const save = async () => {
     if (!title.trim()) {
@@ -63,6 +72,7 @@ export function OverviewTab({
         title: title.trim(),
         folder_id: folderId || null,
         tags: parseTags(tagsInput),
+        initial_prompt: promptInput.trim() || null,
       });
       await refresh();
       setSaved(true);
@@ -144,7 +154,7 @@ export function OverviewTab({
           ) : (
             <p className="mt-3 text-sm leading-relaxed text-muted">
               {rec.status === "completed"
-                ? "No AI summary is available for this recording yet. Open the AI Summary tab to see why and run the analysis again."
+                ? "No AI summary is available for this recording yet. Open the AI Summary tab or click Refresh AI summary below."
                 : "The summary appears here once processing finishes."}
             </p>
           )}
@@ -153,7 +163,7 @@ export function OverviewTab({
         {/* Organise */}
         <section className="card p-6">
           <h2 className="section-title text-xl">Organise</h2>
-          <p className="mt-1 text-sm text-muted">Rename the recording, move it to a folder and add tags.</p>
+          <p className="mt-1 text-sm text-muted">Rename the recording, move it to a folder, add tags, or set transcription vocabulary hints.</p>
 
           <div className="mt-5 space-y-4">
             {saveError && <Notice tone="error">{saveError}</Notice>}
@@ -197,6 +207,19 @@ export function OverviewTab({
                   placeholder="client, roadmap, q3"
                 />
               </div>
+            </div>
+            <div>
+              <label className="label" htmlFor="overview-prompt">
+                Keywords / speaker names (used if re-transcribing)
+              </label>
+              <input
+                id="overview-prompt"
+                className="input"
+                value={promptInput}
+                onChange={(e) => setPromptInput(e.target.value)}
+                placeholder="e.g. VoxAI, Priya, Kubernetes, Q4 OKRs"
+                maxLength={1000}
+              />
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={saving || !dirty}>
@@ -260,13 +283,24 @@ export function OverviewTab({
         <section className="card p-6">
           <h2 className="section-title text-xl">Processing</h2>
           <p className="mt-2 text-sm leading-relaxed text-muted">
-            Run the pipeline again to refresh speakers, summary, action items and search embeddings. Edited transcript
-            segments and manual action items are rebuilt during analysis.
+            Use <strong>Refresh AI summary</strong> to regenerate insights from your edited transcript and speaker
+            names without losing edits, or re-run the full audio pipeline from scratch.
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
-            <button type="button" className="btn btn-ghost" onClick={onReprocess} disabled={reprocessing}>
+            {rec.segments.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-gold"
+                onClick={() => onAnalyzeOnly("general")}
+                disabled={analyzing || reprocessing}
+              >
+                {analyzing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                {analyzing ? "Analysing…" : "Refresh AI summary"}
+              </button>
+            )}
+            <button type="button" className="btn btn-ghost" onClick={onReprocess} disabled={reprocessing || analyzing}>
               {reprocessing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-              {reprocessing ? "Queuing…" : "Re-run pipeline"}
+              {reprocessing ? "Queuing…" : "Re-run full pipeline"}
             </button>
             <button type="button" className="btn btn-danger" onClick={onRequestDelete}>
               <Trash2 className="h-4 w-4" />

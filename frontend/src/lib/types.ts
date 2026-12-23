@@ -13,6 +13,8 @@ export type TokenResponse = {
 
 export type RecordingStatus = "queued" | "processing" | "completed" | "failed";
 
+export type SummaryTemplate = "general" | "standup" | "client-call" | "interview" | "1on1";
+
 export type Recording = {
   id: string;
   title: string;
@@ -28,6 +30,7 @@ export type Recording = {
   category: string | null;
   folder_id: string | null;
   tags: string[];
+  initial_prompt?: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -162,4 +165,19 @@ export type LiveSegment = {
   text: string;
   language: string | null;
   final: boolean;
+};
+
+export type GlobalActionItem = ActionItem & {
+  recording_title: string;
+};
+
+export type SearchMatch = {
+  recording_id: string;
+  recording_title: string;
+  segment_id: string | null;
+  start_time: number | null;
+  speaker: string | null;
+  snippet: string;
+  score: number;
+  match_type: string;
 };

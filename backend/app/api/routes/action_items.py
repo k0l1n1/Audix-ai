@@ -1,15 +1,21 @@
-"""Action item routes."""
+"""Action item routes (per-recording CRUD and cross-recording inbox)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import case, or_, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_owned_recording
+from app.api.deps import get_owned_recording, get_owned_recording_detail
 from app.core.security import get_current_user
 from app.db.database import get_db
 from app.db.models import ActionItem, Recording, User
-from app.schemas import ActionItemCreate, ActionItemOut, ActionItemUpdate, MessageResponse
+from app.schemas import (
+    ActionItemCreate,
+    ActionItemOut,
+    ActionItemUpdate,
+    GlobalActionItemOut,
+    MessageResponse,
+)
 
 router = APIRouter(tags=["action-items"])
 
@@ -24,8 +30,56 @@ def _get_owned_action_item(action_id: str, db: Session, user: User) -> ActionIte
     return item
 
 
+@router.get("/action-items", response_model=list[GlobalActionItemOut])
+def list_all_action_items(
+    status: str | None = Query(default=None),
+    priority: str | None = Query(default=None),
+    recording_id: str | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=150, ge=1, le=300),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[GlobalActionItemOut]:
+    stmt = (
+        select(ActionItem, Recording.title)
+        .join(Recording, Recording.id == ActionItem.recording_id)
+        .where(Recording.user_id == user.id)
+    )
+    if status:
+        if status == "open":
+            stmt = stmt.where(ActionItem.status != "completed")
+        else:
+            stmt = stmt.where(ActionItem.status == status)
+    if priority:
+        stmt = stmt.where(ActionItem.priority == priority)
+    if recording_id:
+        stmt = stmt.where(ActionItem.recording_id == recording_id)
+    if q and q.strip():
+        pattern = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                ActionItem.title.ilike(pattern),
+                ActionItem.description.ilike(pattern),
+                ActionItem.assigned_to.ilike(pattern),
+                Recording.title.ilike(pattern),
+            )
+        )
+    done_last = case((ActionItem.status == "completed", 1), else_=0)
+    rows = db.execute(stmt.order_by(done_last.asc(), ActionItem.created_at.desc()).limit(limit)).all()
+    results: list[GlobalActionItemOut] = []
+    for item, rec_title in rows:
+        out = GlobalActionItemOut.model_validate(
+            {
+                **ActionItemOut.model_validate(item).model_dump(),
+                "recording_title": rec_title,
+            }
+        )
+        results.append(out)
+    return results
+
+
 @router.get("/recordings/{recording_id}/action-items", response_model=list[ActionItemOut])
-def list_action_items(recording: Recording = Depends(get_owned_recording)) -> list[ActionItemOut]:
+def list_action_items(recording: Recording = Depends(get_owned_recording_detail)) -> list[ActionItemOut]:
     items = sorted(recording.action_items, key=lambda a: a.created_at)
     return [ActionItemOut.model_validate(a) for a in items]
 

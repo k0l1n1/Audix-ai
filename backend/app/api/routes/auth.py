@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -60,7 +60,7 @@ def export_account(
     """Data portability: download every record that belongs to the signed-in user."""
     recordings = list(db.scalars(select(Recording).where(Recording.user_id == user.id)))
     payload = {
-        "exported_at": datetime.utcnow().isoformat(),
+        "exported_at": datetime.now(timezone.utc).isoformat(),
         "user": {
             "id": user.id,
             "email": user.email,

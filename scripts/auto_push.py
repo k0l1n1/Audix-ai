@@ -28,6 +28,18 @@ def log(message: str) -> None:
     print(f"[auto-push {datetime.now():%H:%M:%S}] {message}", flush=True)
 
 
+def _commits_ahead() -> int:
+    res = git("rev-list", "--count", f"origin/{BRANCH}..HEAD")
+    if res.returncode == 0:
+        try:
+            return int(res.stdout.strip() or "0")
+        except ValueError:
+            pass
+    summary = git("status", "--porcelain=v1", "-b").stdout
+    first_line = summary.splitlines()[0] if summary else ""
+    return 1 if "[ahead" in first_line else 0
+
+
 def sync_once() -> None:
     if (ROOT / ".git" / "index.lock").exists():
         return
@@ -45,9 +57,7 @@ def sync_once() -> None:
                 return
             log(commit.stdout.splitlines()[0] if commit.stdout else "committed")
     # Push whenever the branch is ahead of origin/main (also retries failed pushes).
-    summary = git("status", "--porcelain=v1", "-b").stdout
-    first_line = summary.splitlines()[0] if summary else ""
-    if "[ahead" in first_line:
+    if _commits_ahead() > 0:
         push = git("push", "origin", f"HEAD:{BRANCH}")
         if push.returncode == 0:
             log("pushed to origin/main")
@@ -56,7 +66,7 @@ def sync_once() -> None:
 
 
 def main() -> int:
-    interval = float(sys.argv[1]) if len(sys.argv) > 1 else 10.0
+    interval = float(sys.argv[1]) if len(sys.argv) > 1 else 30.0
     log(f"watching {ROOT} every {interval:g}s")
     while True:
         try:

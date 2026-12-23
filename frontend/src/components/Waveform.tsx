@@ -1,8 +1,8 @@
 "use client";
 
-import { motion } from "framer-motion";
+import { memo } from "react";
 
-export function Waveform({
+export const Waveform = memo(function Waveform({
   levels,
   active,
   bars = 44,
@@ -18,16 +18,15 @@ export function Waveform({
     <div className={`flex h-20 items-center justify-center gap-[3px] ${className}`} aria-hidden="true">
       {values.map((value, index) => {
         const height = active ? Math.max(10, Math.min(100, value * 100)) : 8;
+        const opacity = active ? 0.35 + value * 0.65 : 0.22;
         return (
-          <motion.span
+          <span
             key={index}
-            className="w-[3px] rounded-full bg-gold"
-            animate={{ height: `${height}%`, opacity: active ? 0.35 + value * 0.65 : 0.22 }}
-            transition={{ duration: 0.12, ease: "easeOut" }}
-            style={{ minHeight: 5 }}
+            className="w-[3px] rounded-full bg-gold transition-[height,opacity] duration-100 ease-out"
+            style={{ height: `${height}%`, opacity, minHeight: 5 }}
           />
         );
       })}
     </div>
   );
-}
+});

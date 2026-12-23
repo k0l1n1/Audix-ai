@@ -1,4 +1,4 @@
-"""Live transcription WebSocket endpoint."""
+"""Live transcription WebSocket endpoint with decoupled reader/inference queue."""
 from __future__ import annotations
 
 import asyncio
@@ -7,19 +7,24 @@ import logging
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.core.security import get_user_from_token
 from app.db.database import SessionLocal
 from app.services.live import LiveTranscriber, has_speech
 from app.services.registry import get_live_transcription_provider
 from app.services.transcription.base import TranscriptionError
-from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["live"])
 
 
-async def _process_and_send(websocket: WebSocket, live: LiveTranscriber, chunk: tuple[bytes, float, float], final: bool) -> None:
+async def _process_and_send(
+    websocket: WebSocket,
+    live: LiveTranscriber,
+    chunk: tuple[bytes, float, float],
+    final: bool,
+) -> None:
     pcm, start, end = chunk
     if not has_speech(pcm):
         return
@@ -46,7 +51,7 @@ async def _process_and_send(websocket: WebSocket, live: LiveTranscriber, chunk: 
 @router.websocket("/ws/transcribe")
 async def ws_transcribe(websocket: WebSocket) -> None:
     """Protocol:
-    - Connect with ?token=<jwt>&language=<code|auto>&sample_rate=16000&window_seconds=4
+    - Connect with ?token=<jwt>&language=<code|auto>&sample_rate=16000&window_seconds=4&initial_prompt=...
     - Send binary frames of raw PCM16 mono little-endian audio at sample_rate.
     - Send text frames: {"type":"finalize"} to flush the tail, {"type":"ping"}.
     - Receive JSON events: ready, segment, language, error, done, pong.
@@ -69,6 +74,7 @@ async def ws_transcribe(websocket: WebSocket) -> None:
 
     raw_language = (websocket.query_params.get("language") or "auto").strip().lower()
     language = None if raw_language in {"", "auto"} else raw_language
+    raw_prompt = (websocket.query_params.get("initial_prompt") or "").strip()[:500] or None
     try:
         sample_rate = int(websocket.query_params.get("sample_rate") or 16000)
     except ValueError:
@@ -92,6 +98,7 @@ async def ws_transcribe(websocket: WebSocket) -> None:
         language=language,
         sample_rate=sample_rate,
         window_seconds=window_seconds,
+        initial_prompt=raw_prompt,
         beam_size=settings.whisper_live_beam_size,
     )
     await websocket.send_json(
@@ -110,6 +117,46 @@ async def ws_transcribe(websocket: WebSocket) -> None:
         }
     )
 
+    queue: asyncio.Queue[tuple[str, tuple[bytes, float, float] | None]] = asyncio.Queue(maxsize=8)
+    finalize_done = asyncio.Event()
+
+    async def _worker() -> None:
+        while True:
+            kind, chunk = await queue.get()
+            try:
+                if kind == "chunk" and chunk is not None:
+                    await _process_and_send(websocket, live, chunk, final=False)
+                elif kind == "flush":
+                    try:
+                        if chunk is not None:
+                            await _process_and_send(websocket, live, chunk, final=True)
+                        await websocket.send_json(
+                            {
+                                "type": "done",
+                                "language": live.detected_language,
+                                "seconds": round(live.total_seconds_received, 2),
+                            }
+                        )
+                    finally:
+                        finalize_done.set()
+                elif kind == "stop":
+                    break
+            except WebSocketDisconnect:
+                finalize_done.set()
+                break
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("Live worker error")
+                finalize_done.set()
+                try:
+                    await websocket.send_json({"type": "error", "message": f"Live worker error: {exc}"})
+                except Exception:  # noqa: BLE001
+                    pass
+                break
+            finally:
+                queue.task_done()
+
+    worker_task = asyncio.create_task(_worker())
+
     try:
         while True:
             message = await websocket.receive()
@@ -121,7 +168,7 @@ async def ws_transcribe(websocket: WebSocket) -> None:
                 while live.has_chunk():
                     chunk = live.pop_chunk()
                     if chunk is not None:
-                        await _process_and_send(websocket, live, chunk, final=False)
+                        await queue.put(("chunk", chunk))
                 continue
             text = message.get("text")
             if not text:
@@ -134,12 +181,10 @@ async def ws_transcribe(websocket: WebSocket) -> None:
             if kind == "ping":
                 await websocket.send_json({"type": "pong"})
             elif kind == "finalize":
+                finalize_done.clear()
                 flush = live.pop_flush_chunk()
-                if flush is not None:
-                    await _process_and_send(websocket, live, flush, final=True)
-                await websocket.send_json(
-                    {"type": "done", "language": live.detected_language, "seconds": round(live.total_seconds_received, 2)}
-                )
+                await queue.put(("flush", flush))
+                await finalize_done.wait()
     except WebSocketDisconnect:
         logger.info("Live session closed by client")
     except Exception as exc:  # noqa: BLE001
@@ -149,3 +194,10 @@ async def ws_transcribe(websocket: WebSocket) -> None:
             await websocket.close(code=1011)
         except Exception:  # noqa: BLE001
             pass
+    finally:
+        if not worker_task.done():
+            worker_task.cancel()
+            try:
+                await worker_task
+            except asyncio.CancelledError:
+                pass

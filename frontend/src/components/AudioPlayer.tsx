@@ -1,12 +1,14 @@
 "use client";
 
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { Loader2, Pause, Play, Volume2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { formatDuration } from "@/lib/format";
 
 export type AudioPlayerHandle = {
   seek: (seconds: number, play?: boolean) => void;
+  togglePlay: () => void;
+  stepSpeed: (delta: number) => void;
   getCurrentTime: () => number;
 };
 
@@ -26,8 +28,9 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
   const onTimeRef = useRef(onTime);
   onTimeRef.current = onTime;
   const pendingSeek = useRef<{ time: number; play: boolean } | null>(null);
-  const [url, setUrl] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+
+  const streamUrl = useMemo(() => api.audioStreamUrl(recordingId), [recordingId]);
+  const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [current, setCurrent] = useState(0);
@@ -35,38 +38,28 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
   const [rateIndex, setRateIndex] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
-    let objectUrl: string | null = null;
-    setLoading(true);
+    setTotal(duration || 0);
+  }, [duration]);
+
+  // Reset playback state when switching recordings (stream directly via Range 206, no full blob download).
+  useEffect(() => {
+    setReady(false);
     setError(null);
-    setUrl(null);
     setCurrent(0);
     setPlaying(false);
-    api
-      .getAudioBlob(recordingId)
-      .then((blob) => {
-        if (cancelled) return;
-        objectUrl = URL.createObjectURL(blob);
-        setUrl(objectUrl);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load the audio.");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [recordingId]);
+    const audio = audioRef.current;
+    if (audio) {
+      audio.load();
+    }
+  }, [streamUrl]);
 
+  // Apply playback speed without reloading the media stream.
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !url) return;
-    audio.load();
-    audio.playbackRate = RATES[rateIndex];
-  }, [url, rateIndex]);
+    if (audio) {
+      audio.playbackRate = RATES[rateIndex];
+    }
+  }, [rateIndex]);
 
   useImperativeHandle(
     ref,
@@ -75,27 +68,40 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
         const audio = audioRef.current;
         const max = audio && Number.isFinite(audio.duration) ? audio.duration : total || duration;
         const target = Math.max(0, Math.min(seconds, max || seconds));
-        if (!audio || !url) {
+        if (!audio || audio.readyState < 1) {
           pendingSeek.current = { time: target, play };
           setCurrent(target);
           return;
         }
         audio.currentTime = target;
         setCurrent(target);
+        onTimeRef.current?.(target);
         if (play) {
           void audio.play().catch(() => undefined);
         }
+      },
+      togglePlay() {
+        const audio = audioRef.current;
+        if (!audio) return;
+        if (audio.paused) {
+          void audio.play().catch(() => setError("Playback was blocked by the browser. Press play again."));
+        } else {
+          audio.pause();
+        }
+      },
+      stepSpeed(delta: number) {
+        setRateIndex((i) => (i + delta + RATES.length) % RATES.length);
       },
       getCurrentTime() {
         return audioRef.current?.currentTime ?? 0;
       },
     }),
-    [url, total, duration],
+    [total, duration],
   );
 
   const toggle = () => {
     const audio = audioRef.current;
-    if (!audio || !url) return;
+    if (!audio) return;
     if (audio.paused) {
       void audio.play().catch(() => setError("Playback was blocked by the browser. Press play again."));
     } else {
@@ -106,12 +112,15 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
   const onLoaded = () => {
     const audio = audioRef.current;
     if (!audio) return;
+    setReady(true);
+    audio.playbackRate = RATES[rateIndex];
     if (Number.isFinite(audio.duration) && audio.duration > 0) setTotal(audio.duration);
     if (pendingSeek.current) {
       const { time, play } = pendingSeek.current;
       pendingSeek.current = null;
       audio.currentTime = time;
       setCurrent(time);
+      onTimeRef.current?.(time);
       if (play) void audio.play().catch(() => undefined);
     }
   };
@@ -123,11 +132,12 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
       <button
         type="button"
         onClick={toggle}
-        disabled={loading || !url}
+        disabled={Boolean(error)}
         className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-ink text-white transition-transform hover:scale-105 disabled:opacity-40"
         aria-label={playing ? "Pause audio" : "Play audio"}
+        title="Play / Pause (Space)"
       >
-        {loading ? (
+        {!ready && !error ? (
           <Loader2 className="h-4 w-4 animate-spin" />
         ) : playing ? (
           <Pause className="h-4 w-4" />
@@ -158,12 +168,13 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
                 onChange={(e) => {
                   const value = Number(e.target.value);
                   const audio = audioRef.current;
-                  if (audio && url) audio.currentTime = value;
+                  if (audio) audio.currentTime = value;
                   setCurrent(value);
+                  onTimeRef.current?.(value);
                 }}
                 className="range relative z-10 w-full bg-transparent"
                 aria-label="Audio position"
-                disabled={loading || !url}
+                disabled={Boolean(error)}
               />
             </div>
           </>
@@ -175,31 +186,29 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
         onClick={() => setRateIndex((i) => (i + 1) % RATES.length)}
         className="btn btn-subtle btn-sm shrink-0 tabular-nums"
         aria-label="Playback speed"
-        title="Playback speed"
+        title="Playback speed ([ or ])"
       >
         <Volume2 className="h-3.5 w-3.5" />
         {RATES[rateIndex]}×
       </button>
 
-      {url && (
-        <audio
-          ref={audioRef}
-          src={url}
-          preload="auto"
-          onLoadedMetadata={onLoaded}
-          onCanPlay={onLoaded}
-          onTimeUpdate={(e) => {
-            const t = e.currentTarget.currentTime;
-            setCurrent(t);
-            onTimeRef.current?.(t);
-          }}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
-          onEnded={() => setPlaying(false)}
-          onError={() => setError("This audio file could not be played in your browser.")}
-          className="hidden"
-        />
-      )}
+      <audio
+        ref={audioRef}
+        src={streamUrl}
+        preload="metadata"
+        onLoadedMetadata={onLoaded}
+        onCanPlay={onLoaded}
+        onTimeUpdate={(e) => {
+          const t = e.currentTarget.currentTime;
+          setCurrent(t);
+          onTimeRef.current?.(t);
+        }}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => setPlaying(false)}
+        onError={() => setError("This audio file could not be played in your browser.")}
+        className="hidden"
+      />
     </div>
   );
 });

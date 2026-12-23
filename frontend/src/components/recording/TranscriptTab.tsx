@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Check, Languages, Loader2, Pencil, Search, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Languages, Loader2, Pencil, Scissors, Search, Trash2, X } from "lucide-react";
 import { Notice } from "@/components/Notice";
 import { ApiError, api } from "@/lib/api";
 import { TARGET_LANGUAGES, formatDuration, languageLabel } from "@/lib/format";
@@ -12,10 +12,11 @@ export function TranscriptTab({
   rec,
   refresh,
   onSeek,
-  currentTime,
-}: TabProps & { currentTime: number }) {
+  activeSegmentId,
+}: TabProps & { activeSegmentId: string | null }) {
   const [query, setQuery] = useState("");
   const [showTranslation, setShowTranslation] = useState(true);
+  const [followAudio, setFollowAudio] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [editTranslated, setEditTranslated] = useState("");
@@ -25,6 +26,8 @@ export function TranscriptTab({
   const [translateTo, setTranslateTo] = useState(rec.target_language || "English");
   const [translating, setTranslating] = useState(false);
   const [translateMsg, setTranslateMsg] = useState<string | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const segmentRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const names = useMemo(() => speakerNameMap(rec), [rec]);
   const segments = useMemo(
@@ -40,7 +43,15 @@ export function TranscriptTab({
         s.original_text.toLowerCase().includes(q) || (s.translated_text || "").toLowerCase().includes(q),
     );
   }, [segments, query]);
-  const activeId = segments.find((s) => currentTime >= s.start_time && currentTime < s.end_time)?.id ?? null;
+
+  // Smoothly scroll the currently playing segment into view when Follow Audio is enabled.
+  useEffect(() => {
+    if (!followAudio || !activeSegmentId || editingId) return;
+    const el = segmentRefs.current[activeSegmentId];
+    if (el) {
+      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [activeSegmentId, followAudio, editingId]);
 
   const startEdit = (segment: TranscriptSegment) => {
     setEditingId(segment.id);
@@ -67,6 +78,35 @@ export function TranscriptTab({
       await refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not save the segment.");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const splitAtCursor = async (segment: TranscriptSegment) => {
+    const el = editTextareaRef.current;
+    let cursor = el ? el.selectionStart : Math.floor(segment.original_text.length / 2);
+    if (cursor <= 0 || cursor >= segment.original_text.length) {
+      cursor = Math.floor(segment.original_text.length / 2);
+    }
+    // Snap to nearest whitespace if splitting mid-word so words stay intact.
+    if (cursor > 1 && cursor < segment.original_text.length - 1 && !/\s/.test(segment.original_text[cursor])) {
+      const nextSpace = segment.original_text.indexOf(" ", cursor);
+      const prevSpace = segment.original_text.lastIndexOf(" ", cursor);
+      if (nextSpace !== -1 && (prevSpace === -1 || nextSpace - cursor <= cursor - prevSpace)) {
+        cursor = nextSpace;
+      } else if (prevSpace > 0) {
+        cursor = prevSpace;
+      }
+    }
+    setBusyId(segment.id);
+    setError(null);
+    try {
+      await api.splitSegment(segment.id, cursor);
+      setEditingId(null);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not split the segment here.");
     } finally {
       setBusyId(null);
     }
@@ -127,7 +167,16 @@ export function TranscriptTab({
             aria-label="Find in transcript"
           />
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-muted">
+            <input
+              type="checkbox"
+              className="h-4 w-4 accent-[#9c7a2b]"
+              checked={followAudio}
+              onChange={(e) => setFollowAudio(e.target.checked)}
+            />
+            Follow audio
+          </label>
           {hasTranslation && (
             <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-muted">
               <input
@@ -187,7 +236,7 @@ export function TranscriptTab({
           <p className="px-2 py-6 text-center text-sm text-muted">No segments contain “{query}”.</p>
         )}
         {filtered.map((segment) => {
-          const isActive = segment.id === activeId;
+          const isActive = segment.id === activeSegmentId;
           const editing = editingId === segment.id;
           const busy = busyId === segment.id;
           const speaker = names[segment.speaker_id || ""] || "Unassigned";
@@ -195,6 +244,9 @@ export function TranscriptTab({
             <div
               key={segment.id}
               id={`segment-${segment.id}`}
+              ref={(el) => {
+                segmentRefs.current[segment.id] = el;
+              }}
               className={`group rounded-2xl border px-3 py-3 transition-colors sm:px-4 ${
                 isActive ? "border-gold/60 bg-gold-soft/50" : "border-transparent hover:border-line hover:bg-paper"
               }`}
@@ -220,6 +272,7 @@ export function TranscriptTab({
                     </select>
                   </div>
                   <textarea
+                    ref={editTextareaRef}
                     className="input min-h-[84px] leading-relaxed"
                     value={editText}
                     onChange={(e) => setEditText(e.target.value)}
@@ -234,10 +287,20 @@ export function TranscriptTab({
                       placeholder="Translated text"
                     />
                   )}
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button type="button" className="btn btn-primary btn-sm" onClick={() => void saveEdit(segment)} disabled={busy}>
                       {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
                       Save
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => void splitAtCursor(segment)}
+                      disabled={busy || editText.trim() !== segment.original_text.trim()}
+                      title="Place cursor where you want to split into two segments"
+                    >
+                      <Scissors className="h-3.5 w-3.5" />
+                      Split at cursor
                     </button>
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditingId(null)} disabled={busy}>
                       <X className="h-3.5 w-3.5" />
@@ -279,7 +342,7 @@ export function TranscriptTab({
                       className="btn btn-subtle btn-sm btn-icon"
                       onClick={() => startEdit(segment)}
                       aria-label="Edit segment"
-                      title="Edit segment"
+                      title="Edit or split segment"
                       disabled={busy}
                     >
                       <Pencil className="h-3.5 w-3.5" />
@@ -303,8 +366,8 @@ export function TranscriptTab({
       </div>
 
       <p className="text-xs leading-relaxed text-faint">
-        Click any segment or timestamp to jump to that moment in the audio. Speaker labels and text can be corrected
-        at any time — automatic detection is not perfect, especially with mixed languages or overlapping speech.
+        Click any segment or timestamp to jump to that moment in the audio. Use Space to play/pause, ←/→ to seek 5s,
+        and [ / ] to adjust speed.
       </p>
     </div>
   );

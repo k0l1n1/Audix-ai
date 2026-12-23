@@ -33,8 +33,8 @@ import { SummaryTab } from "@/components/recording/SummaryTab";
 import { TranscriptTab } from "@/components/recording/TranscriptTab";
 import type { ExportFormat, TabKey } from "@/components/recording/shared";
 import { ApiError, api } from "@/lib/api";
-import { formatDateTime, formatDuration, languageLabel } from "@/lib/format";
-import type { Folder, RecordingDetail } from "@/lib/types";
+import { formatClock, formatDateTime, formatDuration, languageLabel } from "@/lib/format";
+import type { Folder, LiveSegment, RecordingDetail, SummaryTemplate, TranscriptSegment } from "@/lib/types";
 
 const PROCESS_STEPS = [
   { label: "Audio prepared", at: 5 },
@@ -52,6 +52,23 @@ const EXPORT_OPTIONS: { format: ExportFormat; label: string; hint: string }[] = 
   { format: "json", label: "JSON transcript data", hint: "Full structured export" },
   { format: "csv", label: "CSV action items", hint: "Tasks for spreadsheets" },
 ];
+
+function findActiveSegmentId(segments: TranscriptSegment[], time: number): string | null {
+  let lo = 0;
+  let hi = segments.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const seg = segments[mid];
+    if (time < seg.start_time) {
+      hi = mid - 1;
+    } else if (time >= seg.end_time) {
+      lo = mid + 1;
+    } else {
+      return seg.id;
+    }
+  }
+  return null;
+}
 
 export default function RecordingDetailPage() {
   return (
@@ -73,7 +90,8 @@ function RecordingDetailContent() {
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>("overview");
-  const [currentTime, setCurrentTime] = useState(0);
+  const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
+  const [liveDraft, setLiveDraft] = useState<LiveSegment[]>([]);
 
   const [exportOpen, setExportOpen] = useState(false);
   const [useTranslated, setUseTranslated] = useState(false);
@@ -81,10 +99,12 @@ function RecordingDetailContent() {
   const [downloadingAudio, setDownloadingAudio] = useState(false);
 
   const [reprocessing, setReprocessing] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   const playerRef = useRef<AudioPlayerHandle | null>(null);
+  const initialSeekHandledRef = useRef(false);
 
   const load = useCallback(
     async (silent = false) => {
@@ -113,25 +133,161 @@ function RecordingDetailContent() {
   }, [load]);
 
   useEffect(() => {
+    if (!id || typeof window === "undefined") return;
+    try {
+      const raw = window.sessionStorage.getItem(`voxai_live_draft_${id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as LiveSegment[];
+        if (Array.isArray(parsed) && parsed.length > 0) setLiveDraft(parsed);
+      }
+    } catch {
+      // ignore
+    }
+  }, [id]);
+
+  useEffect(() => {
+    if (rec && rec.segments.length > 0 && typeof window !== "undefined") {
+      try {
+        window.sessionStorage.removeItem(`voxai_live_draft_${rec.id}`);
+      } catch {
+        // ignore
+      }
+      setLiveDraft([]);
+    }
+  }, [rec]);
+
+  useEffect(() => {
     api
       .listFolders()
       .then(setFolders)
       .catch(() => undefined);
   }, []);
 
+  // Seek to ?t=<seconds> when linked from Global Search or Action Items inbox.
+  useEffect(() => {
+    if (!rec || initialSeekHandledRef.current || typeof window === "undefined") return;
+    initialSeekHandledRef.current = true;
+    const rawT = new URLSearchParams(window.location.search).get("t");
+    if (rawT !== null) {
+      const sec = Number(rawT);
+      if (Number.isFinite(sec) && sec >= 0) {
+        setTab("transcript");
+        window.setTimeout(() => playerRef.current?.seek(sec, true), 150);
+      }
+    }
+  }, [rec]);
+
   const processing = rec !== null && (rec.status === "queued" || rec.status === "processing");
 
+  // Stream live pipeline progress via SSE with automatic polling fallback.
   useEffect(() => {
-    if (!processing) return;
-    const timer = window.setInterval(() => void load(true), 2500);
-    return () => window.clearInterval(timer);
-  }, [processing, load]);
+    if (!processing || !id) return;
+    let closed = false;
+    let pollTimer: number | null = null;
+
+    const startFallbackPolling = () => {
+      if (pollTimer !== null || closed) return;
+      pollTimer = window.setInterval(() => void load(true), 2500);
+    };
+
+    if (typeof EventSource === "undefined") {
+      startFallbackPolling();
+      return () => {
+        closed = true;
+        if (pollTimer !== null) window.clearInterval(pollTimer);
+      };
+    }
+
+    const es = new EventSource(api.recordingEventsUrl(id));
+    es.onmessage = (event) => {
+      if (closed) return;
+      try {
+        const payload = JSON.parse(String(event.data)) as {
+          status: string;
+          progress: number;
+          error: string | null;
+        };
+        setRec((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: payload.status,
+                progress: payload.progress,
+                error: payload.error,
+              }
+            : prev,
+        );
+        if (payload.status === "completed" || payload.status === "failed") {
+          es.close();
+          void load(true);
+        }
+      } catch {
+        // Ignore malformed SSE packets
+      }
+    };
+    es.onerror = () => {
+      es.close();
+      startFallbackPolling();
+    };
+
+    return () => {
+      closed = true;
+      es.close();
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+    };
+  }, [processing, id, load]);
+
+  const sortedSegments = useMemo(
+    () =>
+      rec
+        ? [...rec.segments].sort((a, b) => a.start_time - b.start_time || a.segment_index - b.segment_index)
+        : [],
+    [rec],
+  );
+  const sortedSegmentsRef = useRef<TranscriptSegment[]>([]);
+  sortedSegmentsRef.current = sortedSegments;
 
   const onSeek = useCallback((seconds: number, play = true) => {
     playerRef.current?.seek(seconds, play);
   }, []);
 
-  const onTime = useCallback((seconds: number) => setCurrentTime(seconds), []);
+  // Only trigger React state updates when the active segment actually changes.
+  const onTime = useCallback((seconds: number) => {
+    const nextId = findActiveSegmentId(sortedSegmentsRef.current, seconds);
+    setActiveSegmentId((prev) => (prev === nextId ? prev : nextId));
+  }, []);
+
+  // Global playback keyboard shortcuts (Space, Left/Right +/-5s, [ / ] speed).
+  useEffect(() => {
+    if (!rec) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) {
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.code === "Space") {
+        event.preventDefault();
+        playerRef.current?.togglePlay();
+      } else if (event.code === "ArrowLeft") {
+        event.preventDefault();
+        const cur = playerRef.current?.getCurrentTime() ?? 0;
+        playerRef.current?.seek(Math.max(0, cur - 5), false);
+      } else if (event.code === "ArrowRight") {
+        event.preventDefault();
+        const cur = playerRef.current?.getCurrentTime() ?? 0;
+        playerRef.current?.seek(cur + 5, false);
+      } else if (event.key === "[") {
+        event.preventDefault();
+        playerRef.current?.stepSpeed(-1);
+      } else if (event.key === "]") {
+        event.preventDefault();
+        playerRef.current?.stepSpeed(1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [rec]);
 
   const refresh = useCallback(async () => {
     await load(true);
@@ -148,6 +304,20 @@ function RecordingDetailContent() {
       setActionError(err instanceof ApiError ? err.message : "Could not start reprocessing.");
     } finally {
       setReprocessing(false);
+    }
+  };
+
+  const analyzeOnly = async (template: SummaryTemplate = "general") => {
+    if (!rec) return;
+    setAnalyzing(true);
+    setActionError(null);
+    try {
+      const updated = await api.analyzeRecording(rec.id, template);
+      setRec(updated);
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : "Could not run AI analysis.");
+    } finally {
+      setAnalyzing(false);
     }
   };
 
@@ -391,7 +561,7 @@ function RecordingDetailContent() {
               <p className="font-medium text-ink">
                 {rec.status === "queued" ? "Queued for processing" : "Processing your recording"}
               </p>
-              <p className="text-sm text-muted">You can stay on this page. It updates automatically.</p>
+              <p className="text-sm text-muted">Live updates enabled. You can stay on this page.</p>
             </div>
             <span className="ml-auto text-sm font-medium tabular-nums text-gold-strong">{rec.progress}%</span>
           </div>
@@ -423,6 +593,22 @@ function RecordingDetailContent() {
         </div>
       )}
 
+      {processing && rec.segments.length === 0 && liveDraft.length > 0 && (
+        <div className="card mb-5 p-5">
+          <p className="eyebrow mb-3">Live draft preview (refining final transcript &amp; speakers…)</p>
+          <div className="scroll-slim max-h-56 space-y-1.5 overflow-y-auto pr-1">
+            {liveDraft.map((seg) => (
+              <div key={seg.id} className="flex items-start gap-3 text-sm">
+                <span className="mt-0.5 shrink-0 rounded-md bg-gold-soft px-1.5 py-0.5 text-[0.7rem] font-medium tabular-nums text-gold-strong">
+                  {formatClock(seg.start)}
+                </span>
+                <p className="leading-relaxed text-muted">{seg.text}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {rec.status === "failed" && (
         <Notice
           tone="error"
@@ -443,9 +629,14 @@ function RecordingDetailContent() {
           tone="warning"
           className="mb-5"
           action={
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void reprocess()} disabled={reprocessing}>
-              {reprocessing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-              Re-run analysis
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => void analyzeOnly("general")}
+              disabled={analyzing || reprocessing}
+            >
+              {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+              Refresh AI summary
             </button>
           }
         >
@@ -501,12 +692,24 @@ function RecordingDetailContent() {
               folders={folders}
               onReprocess={() => void reprocess()}
               reprocessing={reprocessing}
+              onAnalyzeOnly={(template) => void analyzeOnly(template)}
+              analyzing={analyzing}
               onRequestDelete={() => setDeleteOpen(true)}
             />
           )}
-          {tab === "transcript" && <TranscriptTab rec={rec} refresh={refresh} onSeek={onSeek} currentTime={currentTime} />}
+          {tab === "transcript" && <TranscriptTab rec={rec} refresh={refresh} onSeek={onSeek} activeSegmentId={activeSegmentId} />}
           {tab === "speakers" && <SpeakersTab rec={rec} refresh={refresh} onSeek={onSeek} />}
-          {tab === "summary" && <SummaryTab rec={rec} refresh={refresh} onSeek={onSeek} onReprocess={() => void reprocess()} reprocessing={reprocessing} />}
+          {tab === "summary" && (
+            <SummaryTab
+              rec={rec}
+              refresh={refresh}
+              onSeek={onSeek}
+              onReprocess={() => void reprocess()}
+              reprocessing={reprocessing}
+              onAnalyzeOnly={(template) => void analyzeOnly(template)}
+              analyzing={analyzing}
+            />
+          )}
           {tab === "actions" && <ActionsTab rec={rec} refresh={refresh} onSeek={onSeek} />}
           {tab === "chat" && <ChatTab rec={rec} refresh={refresh} onSeek={onSeek} />}
         </motion.div>

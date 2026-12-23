@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import httpx
 
+from app.core.http import get_http_client
 from app.services.llm.base import LLMError, LLMProvider
 
 
@@ -35,7 +36,7 @@ class OpenAICompatibleLLM(LLMProvider):
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         try:
-            response = httpx.post(
+            response = get_http_client().post(
                 f"{self.base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
                 json=payload,

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import httpx
 
+from app.core.http import get_http_client
+
 from app.services.transcription.base import (
     TranscriptSegmentData,
     TranscriptionError,
@@ -46,7 +48,7 @@ class OpenAIWhisperProvider(TranscriptionProvider):
             data["prompt"] = initial_prompt
         try:
             with path.open("rb") as handle:
-                response = httpx.post(
+                response = get_http_client().post(
                     f"{self.base_url}{endpoint}",
                     headers={"Authorization": f"Bearer {self.api_key}"},
                     data=data,

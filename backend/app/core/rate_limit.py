@@ -1,13 +1,11 @@
-"""Small in-memory sliding-window rate limiter (per client key)."""
+"""Pure ASGI sliding-window rate limiter (zero response buffering for streaming/SSE)."""
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 import time
 from collections import defaultdict, deque
-
-from fastapi import Request
-from fastapi.responses import JSONResponse
-from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.core.config import settings
 
@@ -34,7 +32,6 @@ class SlidingWindowLimiter:
             if len(self._hits) >= self.max_keys:
                 self._prune(now)
                 if len(self._hits) >= self.max_keys and key not in self._hits:
-                    # Table is full of active clients: reject new keys instead of growing without bound.
                     return False
             bucket = self._hits[key]
             while bucket and now - bucket[0] > self.window:
@@ -50,30 +47,72 @@ class SlidingWindowLimiter:
 
 
 limiter = SlidingWindowLimiter(settings.rate_limit_per_minute)
+ip_ceiling_limiter = SlidingWindowLimiter(max(settings.rate_limit_per_minute * 4, 480) if settings.rate_limit_per_minute > 0 else 0)
 auth_limiter = SlidingWindowLimiter(settings.auth_rate_limit_per_minute)
 
 
-def _too_many(detail: str) -> JSONResponse:
-    return JSONResponse(
-        status_code=429,
-        content={"detail": detail},
-        headers={"Retry-After": "60"},
+def _header_value(headers: list[tuple[bytes, bytes]], name: bytes) -> str:
+    for key, value in headers:
+        if key.lower() == name:
+            return value.decode("latin-1")
+    return ""
+
+
+async def _send_too_many(send, detail: str) -> None:
+    body = json.dumps({"detail": detail}).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 429,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"retry-after", b"60"),
+            ],
+        }
     )
+    await send({"type": "http.response.body", "body": body})
 
 
-class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Rate limit API calls. WebSocket traffic is limited separately after auth."""
+class RateLimitMiddleware:
+    """Pure ASGI rate limiter so streaming audio and SSE are never buffered."""
 
-    async def dispatch(self, request: Request, call_next):
-        path = request.url.path
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path: str = scope.get("path", "")
         if not path.startswith(settings.api_prefix) or path.endswith("/health"):
-            return await call_next(request)
-        client = request.client.host if request.client else "unknown"
+            await self.app(scope, receive, send)
+            return
+
+        client_info = scope.get("client")
+        client = client_info[0] if client_info else "unknown"
+        headers = scope.get("headers") or []
+
         if path in {f"{settings.api_prefix}/auth/login", f"{settings.api_prefix}/auth/register"}:
             if not auth_limiter.allow(f"auth:{client}"):
-                return _too_many("Too many sign-in attempts. Wait a minute and try again.")
-        auth = request.headers.get("authorization", "")
-        key = f"{client}:{auth[-16:]}" if auth else client
+                await _send_too_many(send, "Too many sign-in attempts. Wait a minute and try again.")
+                return
+
+        auth = _header_value(headers, b"authorization")
+        if auth:
+            digest = hashlib.sha256(auth.encode("utf-8")).hexdigest()[:16]
+            key = f"{client}:{digest}"
+            # Prevent spoofed Authorization headers from bypassing per-IP limits.
+            if limiter.limit > 0:
+                ip_ceiling_limiter.limit = max(limiter.limit * 4, 480)
+                if not ip_ceiling_limiter.allow(f"ip:{client}"):
+                    await _send_too_many(send, "Too many requests. Slow down and try again shortly.")
+                    return
+        else:
+            key = client
+
         if not limiter.allow(key):
-            return _too_many("Too many requests. Slow down and try again shortly.")
-        return await call_next(request)
+            await _send_too_many(send, "Too many requests. Slow down and try again shortly.")
+            return
+
+        await self.app(scope, receive, send)

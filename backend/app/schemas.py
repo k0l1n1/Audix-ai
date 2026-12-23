@@ -195,6 +195,7 @@ class RecordingOut(BaseModel):
     category: str | None
     folder_id: str | None
     tags: list[str]
+    initial_prompt: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -220,6 +221,7 @@ class RecordingUpdate(BaseModel):
     tags: list[str] | None = None
     target_language: str | None = Field(default=None, max_length=48)
     category: str | None = Field(default=None, max_length=80)
+    initial_prompt: str | None = Field(default=None, max_length=1000)
 
     @field_validator("tags")
     @classmethod
@@ -236,6 +238,37 @@ class RecordingUpdate(BaseModel):
 
 class TranslateRequest(BaseModel):
     language: str = Field(min_length=2, max_length=48)
+
+
+SummaryTemplate = Literal["general", "standup", "client-call", "interview", "1on1"]
+
+
+class AnalyzeRequest(BaseModel):
+    template: SummaryTemplate = "general"
+
+
+class SpeakerMergeRequest(BaseModel):
+    source_speaker_id: str
+    target_speaker_id: str
+
+
+class SegmentSplitRequest(BaseModel):
+    split_at: int = Field(ge=1)
+
+
+class GlobalActionItemOut(ActionItemOut):
+    recording_title: str
+
+
+class SearchMatchOut(BaseModel):
+    recording_id: str
+    recording_title: str
+    segment_id: str | None = None
+    start_time: float | None = None
+    speaker: str | None = None
+    snippet: str
+    score: float
+    match_type: str
 
 
 # --------------------------------------------------------------------------- #

@@ -1,11 +1,11 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Check, Loader2, Pencil, Plus, Trash2, UserRound, X } from "lucide-react";
+import { Check, GitMerge, Loader2, Pencil, Plus, Trash2, UserRound, X } from "lucide-react";
 import { Notice } from "@/components/Notice";
 import { ApiError, api } from "@/lib/api";
 import { formatDuration } from "@/lib/format";
-import type { RecordingDetail, Speaker } from "@/lib/types";
+import type { Speaker } from "@/lib/types";
 import type { TabProps } from "./shared";
 
 const PALETTE = ["#9c7a2b", "#1b1a17", "#6f6d66", "#b99a54", "#4a4740", "#c9b27c"];
@@ -15,6 +15,10 @@ export function SpeakersTab({ rec, refresh, onSeek }: TabProps) {
   const [newLabel, setNewLabel] = useState("");
   const [newName, setNewName] = useState("");
   const [adding, setAdding] = useState(false);
+
+  const [mergeSource, setMergeSource] = useState("");
+  const [mergeTarget, setMergeTarget] = useState("");
+  const [merging, setMerging] = useState(false);
 
   const totalDuration = useMemo(() => {
     const maxEnd = rec.segments.reduce((max, s) => Math.max(max, s.end_time), 0);
@@ -54,13 +58,19 @@ export function SpeakersTab({ rec, refresh, onSeek }: TabProps) {
     }
   };
 
-  const deleteSpeaker = async (speaker: Speaker) => {
+  const mergeSpeakers = async () => {
+    if (!mergeSource || !mergeTarget || mergeSource === mergeTarget) return;
+    setMerging(true);
     setError(null);
     try {
-      await api.deleteSpeaker(speaker.id);
+      await api.mergeSpeakers(rec.id, mergeSource, mergeTarget);
+      setMergeSource("");
+      setMergeTarget("");
       await refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not delete the speaker.");
+      setError(err instanceof ApiError ? err.message : "Could not merge speakers.");
+    } finally {
+      setMerging(false);
     }
   };
 
@@ -69,7 +79,7 @@ export function SpeakersTab({ rec, refresh, onSeek }: TabProps) {
       {error && <Notice tone="error">{error}</Notice>}
       <Notice tone="info">
         Speaker labels are anonymous diarization clusters (Speaker 1, Speaker 2…). VoxAI does not identify real
-        people. Rename each speaker to a real name, or correct a segment in the Transcript tab.
+        people. Rename each speaker to a real name, or merge duplicate clusters below.
       </Notice>
 
       {/* Timeline */}
@@ -172,6 +182,51 @@ export function SpeakersTab({ rec, refresh, onSeek }: TabProps) {
             <SpeakerRow key={speaker.id} speaker={speaker} color={PALETTE[index % PALETTE.length]} onRefresh={refresh} onError={setError} />
           ))}
         </div>
+
+        {rec.speakers.length >= 2 && (
+          <div className="mt-6 border-t border-line pt-5">
+            <p className="label">Merge duplicate speaker clusters</p>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <select
+                className="input flex-1"
+                value={mergeSource}
+                onChange={(e) => setMergeSource(e.target.value)}
+                aria-label="Speaker to merge from"
+              >
+                <option value="">Move segments from…</option>
+                {rec.speakers.map((sp) => (
+                  <option key={sp.id} value={sp.id}>
+                    {sp.display_name || sp.speaker_label}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="input flex-1"
+                value={mergeTarget}
+                onChange={(e) => setMergeTarget(e.target.value)}
+                aria-label="Speaker to merge into"
+              >
+                <option value="">Into speaker…</option>
+                {rec.speakers
+                  .filter((sp) => sp.id !== mergeSource)
+                  .map((sp) => (
+                    <option key={sp.id} value={sp.id}>
+                      {sp.display_name || sp.speaker_label}
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                className="btn btn-ghost shrink-0"
+                onClick={() => void mergeSpeakers()}
+                disabled={merging || !mergeSource || !mergeTarget || mergeSource === mergeTarget}
+              >
+                {merging ? <Loader2 className="h-4 w-4 animate-spin" /> : <GitMerge className="h-4 w-4" />}
+                Merge speakers
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="mt-6 border-t border-line pt-5">
           <p className="label">Add a speaker manually</p>

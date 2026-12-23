@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -10,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.routes import action_items, auth, chat, library, recordings, segments, ws
 from app.core.config import settings
+from app.core.http import close_http_client
 from app.core.rate_limit import RateLimitMiddleware
 from app.db.database import init_db
 from app.services.audio import AudioError
@@ -41,7 +43,19 @@ async def lifespan(app: FastAPI):
             "OPENAI_API_KEY is not set. AI summaries, action items, translation and LLM chat are disabled. "
             "Set OPENAI_API_KEY (and LLM_PROVIDER=openai) to enable them."
         )
+    if settings.environment != "test" and settings.whisper_provider.lower() == "faster_whisper":
+        def _warm() -> None:
+            try:
+                from app.services.registry import warmup_models
+
+                warmup_models()
+                logger.info("Whisper models pre-warmed and ready")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Whisper model pre-warming skipped: %s", exc)
+
+        threading.Thread(target=_warm, daemon=True, name="voxai-warmup").start()
     yield
+    close_http_client()
 
 
 def create_app() -> FastAPI:

@@ -1,13 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from "react";
 import { useRouter } from "next/navigation";
 import {
   AudioLines,
+  Bookmark,
   Circle,
   Languages,
   Loader2,
   Mic,
+  MonitorSpeaker,
   Pause,
   Play,
   RefreshCw,
@@ -21,6 +23,13 @@ import { PageHeader } from "@/components/PageHeader";
 import { Waveform } from "@/components/Waveform";
 import { ApiError, WS_URL, api, tokenStore } from "@/lib/api";
 import { LANGUAGES, TARGET_LANGUAGES, formatClock, languageLabel } from "@/lib/format";
+import {
+  appendLiveBackupChunk,
+  clearLiveBackup,
+  loadLiveBackup,
+  startLiveBackup,
+  type LiveBackupSession,
+} from "@/lib/liveBackup";
 import { LiveCapture } from "@/lib/liveCapture";
 import type { Health, LiveSegment } from "@/lib/types";
 
@@ -49,6 +58,193 @@ function newId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+// Isolated timer + waveform components keep high-frequency updates (10-18 Hz) from
+// re-rendering the transcript list and session inputs.
+type MeterHandle = {
+  pushLevel: (level: number) => void;
+  resetLevels: () => void;
+  resetClock: () => void;
+  getElapsedSeconds: () => number;
+};
+
+const LiveMeterAndClock = forwardRef<MeterHandle, { phase: Phase; micLabel: string; diarizationNote: string }>(
+  function LiveMeterAndClock({ phase, micLabel, diarizationNote }, ref) {
+    const [levels, setLevels] = useState<number[]>(IDLE_LEVELS);
+    const [elapsedMs, setElapsedMs] = useState(0);
+
+    const levelsRef = useRef<number[]>(IDLE_LEVELS);
+    const lastLevelAtRef = useRef(0);
+    const startTsRef = useRef(0);
+    const accumulatedRef = useRef(0);
+    const elapsedRef = useRef(0);
+
+    useEffect(() => {
+      if (phase === "recording") {
+        startTsRef.current = performance.now();
+        const id = window.setInterval(() => {
+          const next = accumulatedRef.current + (performance.now() - startTsRef.current);
+          elapsedRef.current = next;
+          setElapsedMs(next);
+        }, 100);
+        return () => {
+          accumulatedRef.current += performance.now() - startTsRef.current;
+          elapsedRef.current = accumulatedRef.current;
+          window.clearInterval(id);
+        };
+      }
+      if (phase === "idle") {
+        accumulatedRef.current = 0;
+        elapsedRef.current = 0;
+        setElapsedMs(0);
+      }
+    }, [phase]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        pushLevel(level: number) {
+          const now = performance.now();
+          if (now - lastLevelAtRef.current < 55) return;
+          lastLevelAtRef.current = now;
+          const next = levelsRef.current.slice(1);
+          next.push(level);
+          levelsRef.current = next;
+          setLevels(next);
+        },
+        resetLevels() {
+          levelsRef.current = IDLE_LEVELS;
+          setLevels(IDLE_LEVELS);
+        },
+        resetClock() {
+          accumulatedRef.current = 0;
+          elapsedRef.current = 0;
+          setElapsedMs(0);
+        },
+        getElapsedSeconds() {
+          if (phase === "recording") {
+            return (accumulatedRef.current + (performance.now() - startTsRef.current)) / 1000;
+          }
+          return elapsedRef.current / 1000;
+        },
+      }),
+      [phase],
+    );
+
+    return (
+      <>
+        <div className="mt-6">
+          <Waveform levels={levels} active={phase === "recording"} bars={BARS} />
+        </div>
+        <div className="mt-5 text-center">
+          <p className="font-display text-6xl leading-none tracking-tight tabular-nums text-ink" aria-live="off">
+            {formatClock(elapsedMs / 1000)}
+          </p>
+          <p className="mt-3 truncate text-xs text-muted">
+            {micLabel ? `Microphone: ${micLabel}` : "Microphone is off"}
+            <span className="mx-2 text-faint">·</span>
+            <Users className="mr-1 inline h-3 w-3 text-faint" />
+            {diarizationNote}
+          </p>
+        </div>
+      </>
+    );
+  },
+);
+
+const LiveTranscriptPanel = memo(function LiveTranscriptPanel({
+  segments,
+  bookmarks,
+  phase,
+  languageDisplay,
+}: {
+  segments: LiveSegment[];
+  bookmarks: number[];
+  phase: Phase;
+  languageDisplay: string;
+}) {
+  const endRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [segments]);
+
+  return (
+    <section className="card flex min-h-[420px] flex-col p-6">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h2 className="section-title text-xl">Live transcript</h2>
+          <p className="mt-1 text-xs text-muted">
+            {segments.length} segment{segments.length === 1 ? "" : "s"}
+            {bookmarks.length > 0 ? ` · ${bookmarks.length} bookmark${bookmarks.length === 1 ? "" : "s"}` : ""}
+          </p>
+        </div>
+        <span className="chip">
+          <Languages className="h-3 w-3" />
+          {languageDisplay}
+        </span>
+      </div>
+
+      {bookmarks.length > 0 && (
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {bookmarks.map((sec, idx) => (
+            <span key={`${sec}-${idx}`} className="chip chip-gold">
+              <Bookmark className="h-3 w-3" />
+              {formatClock(sec)}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="scroll-slim mt-4 max-h-[430px] min-h-[260px] flex-1 space-y-1.5 overflow-y-auto pr-1">
+        {segments.length === 0 ? (
+          <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-paper px-6 text-center">
+            <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gold-soft text-gold-strong">
+              <AudioLines className="h-5 w-5" />
+            </span>
+            <p className="mt-3 text-sm font-medium text-ink">
+              {phase === "recording" ? "Listening…" : "Your transcript will appear here"}
+            </p>
+            <p className="mt-1 max-w-xs text-xs leading-relaxed text-muted">
+              {phase === "recording"
+                ? "Speak naturally. The first words appear after a few seconds."
+                : "Press Start recording and speak. Segments appear in real time with timestamps."}
+            </p>
+            {phase === "recording" && (
+              <span className="mt-4 flex items-center gap-1">
+                {[0, 1, 2].map((i) => (
+                  <span
+                    key={i}
+                    className="h-1.5 w-1.5 rounded-full bg-gold animate-pulse-dot"
+                    style={{ animationDelay: `${i * 0.18}s` }}
+                  />
+                ))}
+              </span>
+            )}
+          </div>
+        ) : (
+          segments.map((segment) => (
+            <div key={segment.id} className="animate-rise flex items-start gap-3 rounded-xl px-2.5 py-2 hover:bg-paper">
+              <span className="mt-0.5 shrink-0 rounded-md bg-gold-soft px-1.5 py-0.5 text-[0.7rem] font-medium tabular-nums text-gold-strong">
+                {formatClock(segment.start)}
+              </span>
+              <p className="text-sm leading-relaxed text-ink">{segment.text}</p>
+            </div>
+          ))
+        )}
+        <div ref={endRef} />
+      </div>
+
+      {phase === "paused" && (
+        <p className="mt-3 rounded-xl bg-mist px-3 py-2 text-xs text-muted">Paused — nothing is being transcribed.</p>
+      )}
+      <p className="mt-3 text-[0.7rem] leading-relaxed text-faint">
+        Live text is produced in ~4 second windows with overlap, so wording may be refined. When you stop, VoxAI
+        runs the full pipeline on the complete recording.
+      </p>
+    </section>
+  );
+});
+
 export default function LivePage() {
   return (
     <AppShell>
@@ -60,70 +256,72 @@ export default function LivePage() {
 function LiveRecorder() {
   const router = useRouter();
 
-  // UI state
   const [phase, setPhase] = useState<Phase>("idle");
   const [wsStatus, setWsStatus] = useState<WsStatus>("closed");
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [deviceId, setDeviceId] = useState("");
-  const [micLabel, setMicLabel] = useState<string>("");
+  const [includeSystemAudio, setIncludeSystemAudio] = useState(false);
+  const [displayAudioSupported, setDisplayAudioSupported] = useState(false);
+  const [micLabel, setMicLabel] = useState("");
   const [language, setLanguage] = useState("auto");
   const [targetLanguage, setTargetLanguage] = useState("");
   const [title, setTitle] = useState("");
+  const [initialPrompt, setInitialPrompt] = useState("");
   const [detectedLanguage, setDetectedLanguage] = useState<string | null>(null);
   const [segments, setSegments] = useState<LiveSegment[]>([]);
-  const [levels, setLevels] = useState<number[]>(IDLE_LEVELS);
-  const [elapsedMs, setElapsedMs] = useState(0);
+  const [bookmarks, setBookmarks] = useState<number[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
+  const [recoverySession, setRecoverySession] = useState<LiveBackupSession | null>(null);
+  const [recovering, setRecovering] = useState(false);
 
-  // Refs for async callbacks
+  const meterRef = useRef<MeterHandle | null>(null);
   const captureRef = useRef<LiveCapture | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const phaseRef = useRef<Phase>("idle");
   const activeRef = useRef(false);
   const stoppingRef = useRef(false);
   const langRef = useRef(language);
-  const levelsRef = useRef<number[]>(IDLE_LEVELS);
-  const lastLevelAtRef = useRef(0);
-  const timerRef = useRef<number | null>(null);
-  const startTsRef = useRef(0);
-  const accumulatedRef = useRef(0);
+  const promptRef = useRef(initialPrompt);
+  const segmentsRef = useRef<LiveSegment[]>([]);
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptsRef = useRef(0);
   const finalizeResolverRef = useRef<(() => void) | null>(null);
-  const lastWsErrorRef = useRef<string>("");
+  const lastWsErrorRef = useRef("");
   const recordedBlobRef = useRef<Blob | null>(null);
   const startedAtRef = useRef<Date | null>(null);
-  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    phaseRef.current = phase;
-  }, [phase]);
   useEffect(() => {
     langRef.current = language;
   }, [language]);
+  useEffect(() => {
+    promptRef.current = initialPrompt;
+  }, [initialPrompt]);
+  useEffect(() => {
+    segmentsRef.current = segments;
+  }, [segments]);
 
-  const active = phase === "recording" || phase === "paused" || phase === "starting" || phase === "stopping" || phase === "uploading";
+  const active =
+    phase === "recording" || phase === "paused" || phase === "starting" || phase === "stopping" || phase === "uploading";
   useEffect(() => {
     activeRef.current = active;
   }, [active]);
 
-  // Backend capabilities (for the speaker detection indicator).
   useEffect(() => {
+    setDisplayAudioSupported(LiveCapture.isDisplayAudioSupported());
     api
       .health()
       .then(setHealth)
       .catch(() => undefined);
     LiveCapture.listMicrophones()
-      .then((list) => setDevices(list))
+      .then(setDevices)
+      .catch(() => undefined);
+    loadLiveBackup()
+      .then((backup) => {
+        if (backup) setRecoverySession(backup);
+      })
       .catch(() => undefined);
   }, []);
-
-  // Keep the transcript scrolled to the newest segment.
-  useEffect(() => {
-    transcriptEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [segments]);
 
   // Warn before leaving while recording.
   useEffect(() => {
@@ -136,26 +334,26 @@ function LiveRecorder() {
     return () => window.removeEventListener("beforeunload", handler);
   }, [phase]);
 
-  const stopTimerInterval = () => {
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  };
+  // 'B' hotkey adds a timestamped bookmark while recording.
+  const addBookmark = useCallback(() => {
+    if (phase !== "recording" && phase !== "paused") return;
+    const sec = Math.floor(meterRef.current?.getElapsedSeconds() || 0);
+    setBookmarks((prev) => [...prev, sec]);
+  }, [phase]);
 
-  const runTimer = () => {
-    stopTimerInterval();
-    startTsRef.current = performance.now();
-    timerRef.current = window.setInterval(() => {
-      setElapsedMs(accumulatedRef.current + (performance.now() - startTsRef.current));
-    }, 100);
-  };
-
-  const holdTimer = () => {
-    accumulatedRef.current += performance.now() - startTsRef.current;
-    stopTimerInterval();
-    setElapsedMs(accumulatedRef.current);
-  };
+  useEffect(() => {
+    if (phase !== "recording" && phase !== "paused") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      if (event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        addBookmark();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [phase, addBookmark]);
 
   const closeSocket = () => {
     const ws = wsRef.current;
@@ -206,16 +404,40 @@ function LiveRecorder() {
     }
   }, []);
 
+  const abortRecording = useCallback(async () => {
+    stoppingRef.current = true;
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    closeSocket();
+    const capture = captureRef.current;
+    captureRef.current = null;
+    if (capture) {
+      try {
+        await capture.cancel();
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+    meterRef.current?.resetLevels();
+    activeRef.current = false;
+    setPhase("error");
+  }, []);
+
   const connectSocket = useCallback(
-    (langCode: string) => {
+    (langCode: string, promptHint: string) => {
       const token = tokenStore.get();
       if (!token) {
         setError("Your session expired. Sign in again to record.");
         return;
       }
-      const url = `${WS_URL}/api/ws/transcribe?token=${encodeURIComponent(token)}&language=${encodeURIComponent(
+      let url = `${WS_URL}/api/ws/transcribe?token=${encodeURIComponent(token)}&language=${encodeURIComponent(
         langCode,
       )}&sample_rate=16000&window_seconds=4`;
+      if (promptHint.trim()) {
+        url += `&initial_prompt=${encodeURIComponent(promptHint.trim().slice(0, 500))}`;
+      }
       setWsStatus("connecting");
       const ws = new WebSocket(url);
       ws.binaryType = "arraybuffer";
@@ -237,7 +459,6 @@ function LiveRecorder() {
       ws.onclose = (closeEvent) => {
         if (wsRef.current !== ws) return;
         wsRef.current = null;
-        reconnectAttemptsRef.current = 0;
         const resolve = finalizeResolverRef.current;
         finalizeResolverRef.current = null;
         resolve?.();
@@ -264,13 +485,12 @@ function LiveRecorder() {
           void abortRecording();
           return;
         }
-        // Unexpected drop: reconnect with a short backoff while capture keeps running.
         setWsStatus("reconnecting");
         const attempt = reconnectAttemptsRef.current + 1;
         reconnectAttemptsRef.current = attempt;
         reconnectTimerRef.current = window.setTimeout(
           () => {
-            if (activeRef.current && !stoppingRef.current) connectSocket(langRef.current);
+            if (activeRef.current && !stoppingRef.current) connectSocket(langRef.current, promptRef.current);
           },
           Math.min(1200 * attempt, 5000),
         );
@@ -279,54 +499,35 @@ function LiveRecorder() {
         // onclose always follows and handles recovery.
       };
     },
-    [handleSocketEvent],
+    [handleSocketEvent, abortRecording],
   );
-
-  const handleLevel = useCallback((level: number) => {
-    const now = performance.now();
-    if (now - lastLevelAtRef.current < 55) return;
-    lastLevelAtRef.current = now;
-    const next = levelsRef.current.slice(1);
-    next.push(level);
-    levelsRef.current = next;
-    setLevels(next);
-  }, []);
-
-  const resetLevels = () => {
-    levelsRef.current = IDLE_LEVELS;
-    setLevels(IDLE_LEVELS);
-  };
 
   const refreshDevices = useCallback(async () => {
     try {
-      const list = await LiveCapture.listMicrophones();
-      setDevices(list);
+      setDevices(await LiveCapture.listMicrophones());
     } catch {
       // Permission may not be granted yet.
     }
   }, []);
 
-  const abortRecording = useCallback(async () => {
-    stoppingRef.current = true;
+  const resetSession = () => {
+    stoppingRef.current = false;
     if (reconnectTimerRef.current !== null) {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
     }
-    stopTimerInterval();
     closeSocket();
-    const capture = captureRef.current;
     captureRef.current = null;
-    if (capture) {
-      try {
-        await capture.cancel();
-      } catch {
-        // ignore cleanup errors
-      }
-    }
-    resetLevels();
-    activeRef.current = false;
-    setPhase("error");
-  }, []);
+    recordedBlobRef.current = null;
+    meterRef.current?.resetClock();
+    meterRef.current?.resetLevels();
+    setSegments([]);
+    setBookmarks([]);
+    setDetectedLanguage(null);
+    setError(null);
+    setWarning(null);
+    setPhase("idle");
+  };
 
   const start = async () => {
     setError(null);
@@ -340,21 +541,24 @@ function LiveRecorder() {
     lastWsErrorRef.current = "";
     recordedBlobRef.current = null;
     setSegments([]);
+    setBookmarks([]);
     setDetectedLanguage(null);
-    setElapsedMs(0);
-    setWarning(null);
-    accumulatedRef.current = 0;
-    resetLevels();
+    meterRef.current?.resetClock();
+    meterRef.current?.resetLevels();
 
     const capture = new LiveCapture({
       deviceId: deviceId || undefined,
+      includeSystemAudio,
       onPcm: (pcm) => {
         const ws = wsRef.current;
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(pcm.buffer as ArrayBuffer);
         }
       },
-      onLevel: handleLevel,
+      onLevel: (lvl) => meterRef.current?.pushLevel(lvl),
+      onChunk: (chunk) => {
+        void appendLiveBackupChunk(chunk);
+      },
       onRecorderError: (message) => setWarning(message),
     });
 
@@ -369,33 +573,38 @@ function LiveRecorder() {
     setMicLabel(capture.mimeType);
     startedAtRef.current = new Date();
     activeRef.current = true;
+    setRecoverySession(null);
     void refreshDevices();
+    void startLiveBackup({
+      mimeType: capture.recorderMime || "audio/webm",
+      title: title.trim(),
+      language,
+      targetLanguage,
+      startedAt: startedAtRef.current.toISOString(),
+    });
 
     reconnectAttemptsRef.current = 0;
-    connectSocket(language);
-    runTimer();
+    connectSocket(language, initialPrompt);
     setPhase("recording");
   };
 
   const pause = () => {
     if (phase !== "recording") return;
     captureRef.current?.pause();
-    holdTimer();
-    resetLevels();
+    meterRef.current?.resetLevels();
     setPhase("paused");
   };
 
   const resume = () => {
     if (phase !== "paused") return;
     captureRef.current?.resume();
-    runTimer();
     setPhase("recording");
   };
 
-  const uploadBlob = async (blob: Blob) => {
+  const uploadBlob = async (blob: Blob, customMeta?: { title?: string; language?: string; targetLanguage?: string; startedAt?: Date }) => {
     setPhase("uploading");
     setError(null);
-    const startedAt = startedAtRef.current || new Date();
+    const startedAt = customMeta?.startedAt || startedAtRef.current || new Date();
     const defaultTitle = `Live recording · ${startedAt.toLocaleString(undefined, {
       day: "numeric",
       month: "short",
@@ -407,13 +616,29 @@ function LiveRecorder() {
     if (blob.type.includes("mp4")) ext = "m4a";
     else if (blob.type.includes("ogg")) ext = "ogg";
     const file = new File([blob], `live-${stamp}.${ext}`, { type: blob.type || "audio/webm" });
+    const chosenLang = customMeta?.language ?? language;
+    const chosenTarget = customMeta?.targetLanguage ?? targetLanguage;
+    const chosenTitle = customMeta?.title ?? title;
+
     try {
       const recording = await api.uploadRecording({
         file,
-        title: title.trim() || defaultTitle,
-        language: language === "auto" ? undefined : language,
-        targetLanguage: targetLanguage || undefined,
+        title: chosenTitle.trim() || defaultTitle,
+        language: chosenLang === "auto" ? undefined : chosenLang,
+        targetLanguage: chosenTarget || undefined,
+        initialPrompt: initialPrompt.trim() || undefined,
       });
+      await clearLiveBackup();
+      if (segmentsRef.current.length > 0 && typeof window !== "undefined") {
+        try {
+          window.sessionStorage.setItem(
+            `voxai_live_draft_${recording.id}`,
+            JSON.stringify(segmentsRef.current),
+          );
+        } catch {
+          // Ignore quota errors
+        }
+      }
       resetSession();
       router.push(`/recordings/${recording.id}`);
     } catch (err) {
@@ -426,11 +651,8 @@ function LiveRecorder() {
     if (phase !== "recording" && phase !== "paused") return;
     stoppingRef.current = true;
     setPhase("stopping");
-    if (phase === "recording") holdTimer();
-    else stopTimerInterval();
-    resetLevels();
+    meterRef.current?.resetLevels();
 
-    // Ask the server to flush the final audio window (best effort, max 3.5s).
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       await new Promise<void>((resolve) => {
@@ -472,40 +694,38 @@ function LiveRecorder() {
     await uploadBlob(blob);
   };
 
-  const resetSession = () => {
-    stoppingRef.current = false;
-    if (reconnectTimerRef.current !== null) {
-      window.clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
-    stopTimerInterval();
-    closeSocket();
-    captureRef.current = null;
-    recordedBlobRef.current = null;
-    accumulatedRef.current = 0;
-    setElapsedMs(0);
-    setSegments([]);
-    setDetectedLanguage(null);
-    setError(null);
-    setWarning(null);
-    resetLevels();
-    setPhase("idle");
+  const recoverUnsaved = async () => {
+    if (!recoverySession) return;
+    setRecovering(true);
+    const blob = new Blob(recoverySession.chunks, { type: recoverySession.mimeType || "audio/webm" });
+    setRecoverySession(null);
+    await uploadBlob(blob, {
+      title: recoverySession.title,
+      language: recoverySession.language,
+      targetLanguage: recoverySession.targetLanguage,
+      startedAt: new Date(recoverySession.startedAt),
+    });
+    setRecovering(false);
+  };
+
+  const discardBackup = async () => {
+    await clearLiveBackup();
+    setRecoverySession(null);
   };
 
   const discard = () => {
     void abortRecording().then(() => {
+      void clearLiveBackup();
       setError(null);
       setPhase("idle");
     });
   };
 
-  // Cleanup on leave.
   useEffect(() => {
     return () => {
       stoppingRef.current = true;
       activeRef.current = false;
       if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
-      if (timerRef.current !== null) window.clearInterval(timerRef.current);
       const ws = wsRef.current;
       wsRef.current = null;
       try {
@@ -516,9 +736,6 @@ function LiveRecorder() {
       void captureRef.current?.cancel();
     };
   }, []);
-
-  const elapsedSeconds = elapsedMs / 1000;
-  const busy = phase === "starting" || phase === "stopping" || phase === "uploading";
 
   const statusText = useMemo(() => {
     switch (phase) {
@@ -547,10 +764,8 @@ function LiveRecorder() {
   };
 
   const diarizationNote =
-    health && health.ai.diarization_provider.toLowerCase() !== "never"
-      ? health.ai.diarization_provider.toLowerCase() === "pyannote"
-        ? "Speaker detection: runs after you stop"
-        : "Speaker detection: single speaker (pyannote not configured)"
+    health && health.ai.diarization_provider.toLowerCase() === "none"
+      ? "Speaker detection: single speaker (pyannote not configured)"
       : "Speaker detection: runs after you stop";
 
   const languageDisplay =
@@ -574,15 +789,37 @@ function LiveRecorder() {
         }
       />
 
+      {recoverySession && phase === "idle" && (
+        <Notice
+          tone="warning"
+          className="mb-5"
+          action={
+            <span className="flex gap-2">
+              <button type="button" className="btn btn-gold btn-sm" onClick={() => void recoverUnsaved()} disabled={recovering}>
+                {recovering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                Upload recovered audio
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => void discardBackup()} disabled={recovering}>
+                Discard
+              </button>
+            </span>
+          }
+        >
+          Found an unsaved recording backup from {new Date(recoverySession.startedAt).toLocaleString()} (
+          {recoverySession.chunks.length} audio chunks).
+        </Notice>
+      )}
+
       {phase === "recording" || phase === "paused" ? (
         <Notice tone="warning" className="mb-5">
           <span className="font-semibold">Recording in progress.</span> Make sure everyone in the conversation knows
-          it is being recorded. Pausing stops both transcription and audio capture.
+          it is being recorded. Press <kbd className="rounded bg-white/70 px-1.5 py-0.5 text-[0.7rem]">B</kbd> to
+          bookmark a key moment.
         </Notice>
       ) : (
         <Notice tone="info" className="mb-5">
-          VoxAI shows a clear recording indicator whenever the microphone is on. Record only with the consent of all
-          participants.
+          VoxAI shows a clear recording indicator whenever the microphone is on. Audio is buffered locally in IndexedDB
+          as a crash safeguard until uploaded.
         </Notice>
       )}
 
@@ -607,21 +844,7 @@ function LiveRecorder() {
             </span>
           </div>
 
-          <div className="mt-6">
-            <Waveform levels={levels} active={phase === "recording"} bars={BARS} />
-          </div>
-
-          <div className="mt-5 text-center">
-            <p className="font-display text-6xl leading-none tracking-tight tabular-nums text-ink" aria-live="off">
-              {formatClock(elapsedSeconds)}
-            </p>
-            <p className="mt-3 truncate text-xs text-muted">
-              {micLabel ? `Microphone: ${micLabel}` : "Microphone is off"}
-              <span className="mx-2 text-faint">·</span>
-              <Users className="mr-1 inline h-3 w-3 text-faint" />
-              {diarizationNote}
-            </p>
-          </div>
+          <LiveMeterAndClock ref={meterRef} phase={phase} micLabel={micLabel} diarizationNote={diarizationNote} />
 
           <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5">
             {(phase === "idle" || phase === "error") && (
@@ -632,9 +855,13 @@ function LiveRecorder() {
             )}
             {phase === "recording" && (
               <>
-                <button type="button" className="btn btn-ghost px-5 py-3" onClick={pause}>
+                <button type="button" className="btn btn-ghost px-4 py-3" onClick={pause}>
                   <Pause className="h-4 w-4" />
                   Pause
+                </button>
+                <button type="button" className="btn btn-ghost px-4 py-3" onClick={addBookmark} title="Bookmark moment (B)">
+                  <Bookmark className="h-4 w-4 text-gold" />
+                  Bookmark
                 </button>
                 <button type="button" className="btn btn-primary px-6 py-3" onClick={() => void stop()}>
                   <Square className="h-3.5 w-3.5 fill-current" />
@@ -769,76 +996,33 @@ function LiveRecorder() {
                 ))}
               </select>
             </div>
-          </div>
-        </section>
-
-        {/* Live transcript card */}
-        <section className="card flex min-h-[420px] flex-col p-6">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h2 className="section-title text-xl">Live transcript</h2>
-              <p className="mt-1 text-xs text-muted">
-                {segments.length} segment{segments.length === 1 ? "" : "s"}
-              </p>
-            </div>
-            <span className="chip">
-              <Languages className="h-3 w-3" />
-              {languageDisplay}
-            </span>
-          </div>
-
-          <div className="scroll-slim mt-4 max-h-[430px] min-h-[260px] flex-1 space-y-1.5 overflow-y-auto pr-1">
-            {segments.length === 0 ? (
-              <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-paper px-6 text-center">
-                <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gold-soft text-gold-strong">
-                  <AudioLines className="h-5 w-5" />
-                </span>
-                <p className="mt-3 text-sm font-medium text-ink">
-                  {phase === "recording" ? "Listening…" : "Your transcript will appear here"}
-                </p>
-                <p className="mt-1 max-w-xs text-xs leading-relaxed text-muted">
-                  {phase === "recording"
-                    ? "Speak naturally. The first words appear after a few seconds."
-                    : "Press Start recording and speak. Segments appear in real time with timestamps."}
-                </p>
-                {phase === "recording" && (
-                  <span className="mt-4 flex items-center gap-1">
-                    {[0, 1, 2].map((i) => (
-                      <span
-                        key={i}
-                        className="h-1.5 w-1.5 rounded-full bg-gold animate-pulse-dot"
-                        style={{ animationDelay: `${i * 0.18}s` }}
-                      />
-                    ))}
-                  </span>
-                )}
-              </div>
-            ) : (
-              segments.map((segment) => (
-                <div key={segment.id} className="animate-rise flex items-start gap-3 rounded-xl px-2.5 py-2 hover:bg-paper">
-                  <span className="mt-0.5 shrink-0 rounded-md bg-gold-soft px-1.5 py-0.5 text-[0.7rem] font-medium tabular-nums text-gold-strong">
-                    {formatClock(segment.start)}
-                  </span>
-                  <p className="text-sm leading-relaxed text-ink">{segment.text}</p>
-                </div>
-              ))
+            {displayAudioSupported && (
+              <label className="sm:col-span-2 flex cursor-pointer items-center gap-2.5 text-xs text-muted">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 accent-[#9c7a2b]"
+                  checked={includeSystemAudio}
+                  onChange={(e) => setIncludeSystemAudio(e.target.checked)}
+                  disabled={active}
+                />
+                <MonitorSpeaker className="h-4 w-4 text-gold" />
+                Also capture browser tab / meeting audio (great for Google Meet &amp; Zoom)
+              </label>
             )}
-            <div ref={transcriptEndRef} />
           </div>
-
-          {phase === "paused" && (
-            <p className="mt-3 rounded-xl bg-mist px-3 py-2 text-xs text-muted">Paused — nothing is being transcribed.</p>
-          )}
-          <p className="mt-3 text-[0.7rem] leading-relaxed text-faint">
-            Live text is produced in ~4 second windows with overlap, so wording may be refined. When you stop, VoxAI
-            runs the full pipeline on the complete recording.
-          </p>
         </section>
+
+        <LiveTranscriptPanel
+          segments={segments}
+          bookmarks={bookmarks}
+          phase={phase}
+          languageDisplay={languageDisplay}
+        />
       </div>
 
       {/* Session options */}
       <section className="card mt-5 p-5">
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-3">
           <div>
             <label className="label" htmlFor="live-title">
               Recording title
@@ -855,7 +1039,7 @@ function LiveRecorder() {
           </div>
           <div>
             <label className="label" htmlFor="live-target">
-              Translate transcript after recording
+              Translate after recording
             </label>
             <select
               id="live-target"
@@ -872,11 +1056,25 @@ function LiveRecorder() {
               ))}
             </select>
           </div>
+          <div>
+            <label className="label" htmlFor="live-prompt">
+              Keywords / speaker names
+            </label>
+            <input
+              id="live-prompt"
+              className="input"
+              value={initialPrompt}
+              onChange={(e) => setInitialPrompt(e.target.value)}
+              placeholder="e.g. VoxAI, Priya, Kubernetes"
+              maxLength={500}
+              disabled={active}
+            />
+          </div>
         </div>
         <p className="mt-4 text-xs leading-relaxed text-muted">
           On stop, the audio is uploaded privately and processed: speech recognition, speaker diarization, optional
-          translation, AI summary, action items and semantic indexing. You will land on the recording page to follow
-          progress.
+          translation, AI summary, action items and semantic indexing. Your live transcript appears immediately as a
+          draft preview while the final pass completes.
         </p>
       </section>
     </>

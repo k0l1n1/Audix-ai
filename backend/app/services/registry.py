@@ -148,3 +148,14 @@ def reset_registry() -> None:
         get_embedder,
     ):
         fn.cache_clear()
+
+
+def warmup_models() -> None:
+    """Pre-load local Whisper models in the background so first request has zero cold-start lag."""
+    if settings.whisper_provider.lower() != "faster_whisper":
+        return
+    for fn in (get_live_transcription_provider, get_transcription_provider):
+        provider = fn()
+        warmup = getattr(provider, "warmup", None)
+        if callable(warmup):
+            warmup()

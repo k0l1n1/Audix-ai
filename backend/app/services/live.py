@@ -175,7 +175,11 @@ class LiveTranscriber:
         if self.initial_prompt and self.initial_prompt.strip():
             parts.append(self.initial_prompt.strip())
         if self._history_words:
-            parts.append(" ".join(self._history_words[-22:]))
+            # Keep a short (8-word) alphabetic context tail so Whisper maintains terminology
+            # without triggering slow decoder loops or numbered-list hallucinations.
+            alpha_words = [w for w in self._history_words if any(ch.isalpha() for ch in w)]
+            if alpha_words:
+                parts.append(" ".join(alpha_words[-8:]))
         joined = " ".join(parts).strip()
         return joined or None
 

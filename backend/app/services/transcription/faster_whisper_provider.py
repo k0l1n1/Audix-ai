@@ -114,6 +114,8 @@ class FasterWhisperProvider(TranscriptionProvider):
         extra_kwargs: dict[str, Any] = {}
         if word_timestamps:
             extra_kwargs["word_timestamps"] = True
+            if effective_beam == 1:
+                extra_kwargs["temperature"] = 0.0
         try:
             segments_iter, info = model.transcribe(
                 audio_input,

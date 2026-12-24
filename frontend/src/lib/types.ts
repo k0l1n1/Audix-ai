@@ -152,8 +152,13 @@ export type Health = {
   environment: string;
   ai: {
     llm_configured: boolean;
+    llm_provider?: string;
+    llm_proofread_enabled?: boolean;
     transcription_provider: string;
     diarization_provider: string;
+    diarization_active?: boolean;
+    embedding_provider?: string;
+    low_memory_mode?: boolean;
     storage_backend: string;
   };
 };

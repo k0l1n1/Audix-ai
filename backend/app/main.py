@@ -18,6 +18,8 @@ from app.services.audio import AudioError
 from app.services.diarization.base import DiarizationError
 from app.services.embeddings.base import EmbeddingError
 from app.services.llm.base import LLMError
+from app.services.pipeline import should_parallelize_diarization
+from app.services.registry import get_diarizer, get_embedder, get_llm
 from app.services.transcription.base import TranscriptionError
 from app.storage.base import StorageError
 
@@ -38,10 +40,10 @@ async def lifespan(app: FastAPI):
             logger.info("Requeued %d recording(s) left pending by a previous run", recovered)
     except Exception:  # noqa: BLE001 - startup must continue even if recovery fails
         logger.exception("Could not recover pending recordings")
-    if not settings.openai_api_key:
+    if not settings.llm_is_configured:
         logger.warning(
-            "OPENAI_API_KEY is not set. AI summaries, action items, translation and LLM chat are disabled. "
-            "Set OPENAI_API_KEY (and LLM_PROVIDER=openai) to enable them."
+            "LLM API key is not configured. AI summaries, action items, translation and LLM chat are disabled. "
+            "Set LLM_API_KEY (or OPENAI_API_KEY) and LLM_PROVIDER=openai to enable them."
         )
     if settings.environment != "test" and settings.whisper_provider.lower() == "faster_whisper":
         def _warm() -> None:
@@ -86,14 +88,23 @@ def create_app() -> FastAPI:
 
     @app.get(f"{prefix}/health")
     def health() -> dict:
+        llm = get_llm()
+        diarizer = get_diarizer()
+        embedder = get_embedder()
+        diarization_active = diarizer.name != "single"
         return {
             "status": "ok",
             "app": settings.app_name,
             "environment": settings.environment,
             "ai": {
-                "llm_configured": bool(settings.openai_api_key) and settings.llm_provider.lower() not in {"none", "off", ""},
+                "llm_configured": llm is not None,
+                "llm_provider": llm.name if llm is not None else "none",
+                "llm_proofread_enabled": bool(settings.enable_llm_proofread and llm is not None),
                 "transcription_provider": settings.whisper_provider,
-                "diarization_provider": settings.diarization_provider,
+                "diarization_provider": settings.diarization_provider if diarization_active else "none",
+                "diarization_active": diarization_active,
+                "embedding_provider": embedder.name if embedder is not None else "keyword",
+                "low_memory_mode": not should_parallelize_diarization(),
                 "storage_backend": settings.storage_backend,
             },
         }

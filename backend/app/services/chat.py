@@ -199,7 +199,7 @@ def answer_question(
     if llm is None:
         excerpts = _context_block(retrieved[:3], speakers)
         answer = (
-            "AI chat is not configured on this server (set OPENAI_API_KEY and LLM_PROVIDER). "
+            "AI chat is not configured on this server (set LLM_API_KEY or OPENAI_API_KEY, and LLM_PROVIDER). "
             "Here are the transcript excerpts that best match your question:\n\n" + excerpts
         )
         return answer, citations, False

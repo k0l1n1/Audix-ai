@@ -10,6 +10,19 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 ROOT_DIR = BACKEND_DIR.parent
 
 
+def _is_local_url(url: str | None) -> bool:
+    if not url:
+        return False
+    lower = url.strip().lower()
+    return lower.startswith(("http://localhost", "http://127.0.0.1", "http://[::1]", "http://host.docker.internal"))
+
+
+def _is_official_openai_url(url: str | None) -> bool:
+    if not url:
+        return True
+    return "api.openai.com" in url.lower()
+
+
 def _default_upload_dir() -> str:
     return str((BACKEND_DIR / "data" / "uploads").resolve())
 
@@ -82,13 +95,18 @@ class Settings(BaseSettings):
 
     # --- LLM ---
     llm_provider: str = "openai"  # openai (OpenAI-compatible) | none
+    llm_api_key: str | None = None
+    llm_base_url: str | None = None
     llm_model: str = "gpt-4o-mini"
     llm_temperature: float = 0.2
 
     # --- Embeddings ---
-    embedding_provider: str = "auto"  # auto | openai | sentence_transformers | none
+    embedding_provider: str = "auto"  # auto | openai | onnx | sentence_transformers | none
+    embedding_api_key: str | None = None
+    embedding_base_url: str | None = None
     embedding_model: str = "text-embedding-3-small"
     embedding_dimensions: int = 1536
+    onnx_embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     sentence_transformer_model: str = "sentence-transformers/all-MiniLM-L6-v2"
 
     # --- Diarization ---
@@ -96,6 +114,7 @@ class Settings(BaseSettings):
     huggingface_token: str | None = None
     pyannote_model: str = "pyannote/speaker-diarization-3.1"
     max_speakers: int = 10
+    parallel_diarization: str = "auto"  # auto | true | false
 
     # --- Processing ---
     sync_processing: bool = False
@@ -127,6 +146,38 @@ class Settings(BaseSettings):
     def cors_origins(self) -> list[str]:
         origins = {self.frontend_origin.rstrip("/"), "http://127.0.0.1:3000", "http://localhost:3000"}
         return sorted(o for o in origins if o)
+
+    @property
+    def effective_llm_api_key(self) -> str:
+        raw = self.llm_api_key if self.llm_api_key is not None else self.openai_api_key
+        return (raw or "").strip()
+
+    @property
+    def effective_llm_base_url(self) -> str:
+        return (self.llm_base_url or self.openai_base_url or "https://api.openai.com/v1").strip().rstrip("/")
+
+    @property
+    def llm_is_configured(self) -> bool:
+        if self.llm_provider.lower() in {"none", "off", ""}:
+            return False
+        return bool(self.effective_llm_api_key) or _is_local_url(self.llm_base_url)
+
+    @property
+    def effective_embedding_api_key(self) -> str:
+        raw = self.embedding_api_key if self.embedding_api_key is not None else self.openai_api_key
+        return (raw or "").strip()
+
+    @property
+    def effective_embedding_base_url(self) -> str:
+        return (self.embedding_base_url or self.openai_base_url or "https://api.openai.com/v1").strip().rstrip("/")
+
+    @property
+    def openai_embeddings_configured(self) -> bool:
+        """True when OpenAI-compatible embeddings are configured without hijacking custom chat URLs."""
+        key = self.effective_embedding_api_key
+        if self.embedding_api_key is not None or self.embedding_base_url is not None:
+            return bool(key) or _is_local_url(self.embedding_base_url)
+        return bool(key) and _is_official_openai_url(self.openai_base_url)
 
 
 @lru_cache

@@ -1,10 +1,12 @@
 # Optional local AI models. Install with: pip install -r requirements-ai.txt
-# faster-whisper: local speech recognition (no API key)
+# faster-whisper: local speech recognition (no API key); also installs onnxruntime + tokenizers
+# which power zero-PyTorch local ONNX embeddings (EMBEDDING_PROVIDER=onnx).
 faster-whisper>=1.0,<2.0
 # PyAV 19 removed the `metadata_errors` keyword that faster-whisper 1.2.x passes to av.open
 av>=14,<19
-# sentence-transformers: local semantic embeddings
+# sentence-transformers (optional heavy PyTorch alternative to EMBEDDING_PROVIDER=onnx):
 sentence-transformers>=3.0,<4.0
 # pyannote.audio: speaker diarization (needs torch and HUGGINGFACE_TOKEN)
-# Install torch first for your platform: https://pytorch.org/get-started/locally/
+# On CPU-only laptops, install CPU-only torch first to avoid multi-GB CUDA downloads:
+#   pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
 pyannote.audio>=3.1,<4.0

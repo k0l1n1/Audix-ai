@@ -771,7 +771,7 @@ function LiveRecorder() {
   };
 
   const diarizationNote =
-    health && health.ai.diarization_provider.toLowerCase() === "none"
+    health && (health.ai.diarization_active === false || health.ai.diarization_provider.toLowerCase() === "none")
       ? "Speaker detection: single speaker (pyannote not configured)"
       : "Speaker detection: runs after you stop";
 

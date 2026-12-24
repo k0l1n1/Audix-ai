@@ -10,8 +10,10 @@ from app.services.diarization.base import SingleSpeakerDiarizer, SpeakerDiarizat
 from app.services.diarization.pyannote_provider import PyannoteDiarizer
 from app.services.embeddings.base import (
     EmbeddingProvider,
+    OnnxEmbeddingProvider,
     OpenAIEmbeddingProvider,
     SentenceTransformerEmbeddingProvider,
+    has_cached_onnx_model,
 )
 from app.services.llm.base import LLMProvider
 from app.services.llm.openai_compat import OpenAICompatibleLLM
@@ -87,44 +89,57 @@ def get_diarizer() -> SpeakerDiarizationProvider:
 
 @lru_cache(maxsize=1)
 def get_llm() -> LLMProvider | None:
-    if settings.llm_provider.lower() in {"none", "off", ""}:
-        return None
-    if not settings.openai_api_key:
+    if not settings.llm_is_configured:
         return None
     return OpenAICompatibleLLM(
-        api_key=settings.openai_api_key,
-        base_url=settings.openai_base_url,
+        api_key=settings.effective_llm_api_key or "local",
+        base_url=settings.effective_llm_base_url,
         model=settings.llm_model,
         temperature=settings.llm_temperature,
     )
 
 
+def _onnx_runtime_available() -> bool:
+    return (
+        find_spec("onnxruntime") is not None
+        and find_spec("tokenizers") is not None
+        and find_spec("numpy") is not None
+    )
+
+
 @lru_cache(maxsize=1)
 def get_embedder() -> EmbeddingProvider | None:
-    provider = settings.embedding_provider.lower()
+    provider = settings.embedding_provider.lower().strip()
     if provider == "none":
         return None
     if provider == "openai":
-        if not settings.openai_api_key:
+        if not (settings.effective_embedding_api_key or settings.embedding_base_url):
             return None
         return OpenAIEmbeddingProvider(
-            api_key=settings.openai_api_key,
-            base_url=settings.openai_base_url,
+            api_key=settings.effective_embedding_api_key or "local",
+            base_url=settings.effective_embedding_base_url,
             model=settings.embedding_model,
             dimensions=settings.embedding_dimensions,
         )
+    if provider == "onnx":
+        if not _onnx_runtime_available():
+            return None
+        return OnnxEmbeddingProvider(settings.onnx_embedding_model)
     if provider == "sentence_transformers":
         if find_spec("sentence_transformers") is None:
             return None
         return SentenceTransformerEmbeddingProvider(settings.sentence_transformer_model)
-    # auto
-    if settings.openai_api_key:
+    # auto: OpenAI embeddings only when explicitly configured (or official OpenAI is in use),
+    # else locally cached zero-PyTorch ONNX model, else sentence-transformers if installed.
+    if settings.openai_embeddings_configured:
         return OpenAIEmbeddingProvider(
-            api_key=settings.openai_api_key,
-            base_url=settings.openai_base_url,
+            api_key=settings.effective_embedding_api_key or "local",
+            base_url=settings.effective_embedding_base_url,
             model=settings.embedding_model,
             dimensions=settings.embedding_dimensions,
         )
+    if _onnx_runtime_available() and has_cached_onnx_model(settings.onnx_embedding_model):
+        return OnnxEmbeddingProvider(settings.onnx_embedding_model)
     if find_spec("sentence_transformers") is not None:
         return SentenceTransformerEmbeddingProvider(settings.sentence_transformer_model)
     return None

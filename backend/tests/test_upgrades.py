@@ -417,3 +417,157 @@ def test_has_voice_activity_rejects_broadband_noise_and_60hz_hum_detects_real_sp
         assert has_voice_activity(speech_pcm) is True
         quiet_pcm = ((np.frombuffer(speech_pcm, dtype="<i2").astype(np.float32) * 0.04).astype("<i2")).tobytes()
         assert has_voice_activity(quiet_pcm) is True
+
+
+def test_decoupled_llm_and_embedding_routing(monkeypatch):
+    from app.core.config import settings
+    from app.services.embeddings.base import OnnxEmbeddingProvider, OpenAIEmbeddingProvider
+    from app.services.llm.openai_compat import OpenAICompatibleLLM
+    from app.services.registry import get_embedder, get_llm, reset_registry
+
+    reset_registry()
+    try:
+        # 1. Groq/OpenRouter LLM must NOT hijack EMBEDDING_PROVIDER=auto with invalid /embeddings calls.
+        monkeypatch.setattr(settings, "openai_api_key", "")
+        monkeypatch.setattr(settings, "openai_base_url", "https://api.openai.com/v1")
+        monkeypatch.setattr(settings, "llm_provider", "openai")
+        monkeypatch.setattr(settings, "llm_api_key", "gsk_test_key")
+        monkeypatch.setattr(settings, "llm_base_url", "https://api.groq.com/openai/v1")
+        monkeypatch.setattr(settings, "embedding_provider", "auto")
+        monkeypatch.setattr(settings, "embedding_api_key", None)
+        monkeypatch.setattr(settings, "embedding_base_url", None)
+        monkeypatch.setattr("app.services.registry.has_cached_onnx_model", lambda _m: False)
+        monkeypatch.setattr("app.services.registry.find_spec", lambda name: None if name == "sentence_transformers" else object())
+        reset_registry()
+
+        llm = get_llm()
+        assert isinstance(llm, OpenAICompatibleLLM)
+        assert llm.api_key == "gsk_test_key"
+        assert llm.base_url == "https://api.groq.com/openai/v1"
+        assert get_embedder() is None
+
+        # 2. Keyless localhost LLM (e.g., Ollama) works when llm_base_url is localhost.
+        monkeypatch.setattr(settings, "llm_api_key", None)
+        monkeypatch.setattr(settings, "llm_base_url", "http://localhost:11434/v1")
+        reset_registry()
+        local_llm = get_llm()
+        assert isinstance(local_llm, OpenAICompatibleLLM)
+        assert local_llm.api_key == "local"
+        assert local_llm.base_url == "http://localhost:11434/v1"
+
+        # 3. Official OpenAI key keeps auto embeddings enabled; explicit onnx stays local.
+        monkeypatch.setattr(settings, "openai_api_key", "sk_test")
+        monkeypatch.setattr(settings, "openai_base_url", "https://api.openai.com/v1")
+        reset_registry()
+        assert isinstance(get_embedder(), OpenAIEmbeddingProvider)
+
+        monkeypatch.setattr(settings, "embedding_provider", "onnx")
+        reset_registry()
+        assert isinstance(get_embedder(), OnnxEmbeddingProvider)
+    finally:
+        reset_registry()
+
+
+def test_onnx_embedding_provider_mean_and_cls_pooling_mocked(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    import numpy as np
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+    from app.services.embeddings.base import OnnxEmbeddingProvider, has_cached_onnx_model
+
+    model_dir = tmp_path / "mini-onnx"
+    (model_dir / "onnx").mkdir(parents=True)
+    (model_dir / "1_Pooling").mkdir(parents=True)
+
+    tok = Tokenizer(WordLevel(vocab={"[PAD]": 0, "[UNK]": 1, "hello": 2, "world": 3}, unk_token="[UNK]"))
+    tok.pre_tokenizer = Whitespace()
+    tok.save(str(model_dir / "tokenizer.json"))
+    (model_dir / "onnx" / "model_quantized.onnx").write_bytes(b"placeholder")
+    assert has_cached_onnx_model(str(model_dir)) is True
+    assert has_cached_onnx_model(str(tmp_path / "missing-model")) is False
+
+    seen_feeds: list[dict[str, object]] = []
+
+    class FakeSession:
+        def __init__(self, include_token_types: bool) -> None:
+            self.include_token_types = include_token_types
+
+        def get_inputs(self):
+            names = ["input_ids", "attention_mask"]
+            if self.include_token_types:
+                names.append("token_type_ids")
+            return [SimpleNamespace(name=n) for n in names]
+
+        def run(self, _outputs, feed):
+            seen_feeds.append(feed)
+            batch, seq = feed["input_ids"].shape
+            arr = np.zeros((batch, seq, 2), dtype=np.float32)
+            arr[:, 0, :] = [3.0, 0.0]  # CLS token
+            if seq > 1:
+                arr[:, 1:, :] = [0.0, 4.0]
+            return [arr]
+
+    import onnxruntime as ort
+
+    # Mean pooling + token_type_ids
+    (model_dir / "1_Pooling" / "config.json").write_text(
+        json.dumps({"pooling_mode_mean_tokens": True, "pooling_mode_cls_token": False}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ort, "InferenceSession", lambda *a, **kw: FakeSession(include_token_types=True))
+    mean_provider = OnnxEmbeddingProvider(str(model_dir))
+    vecs = mean_provider.embed(["hello world", "hello"])
+    assert len(vecs) == 2
+    assert "token_type_ids" in seen_feeds[-1]
+    assert abs(sum(v * v for v in vecs[0]) - 1.0) < 1e-5
+    # Both tokens active in "hello world" -> mean is [1.5, 2.0] -> normalized [0.6, 0.8]
+    assert abs(vecs[0][0] - 0.6) < 1e-5 and abs(vecs[0][1] - 0.8) < 1e-5
+    # Only first token active in "hello" -> mean is [3.0, 0.0] -> normalized [1.0, 0.0]
+    assert abs(vecs[1][0] - 1.0) < 1e-5 and abs(vecs[1][1]) < 1e-5
+
+    # CLS pooling without token_type_ids
+    (model_dir / "1_Pooling" / "config.json").write_text(
+        json.dumps({"pooling_mode_mean_tokens": False, "pooling_mode_cls_token": True}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(ort, "InferenceSession", lambda *a, **kw: FakeSession(include_token_types=False))
+    cls_provider = OnnxEmbeddingProvider(str(model_dir))
+    cls_vecs = cls_provider.embed(["hello world"])
+    assert "token_type_ids" not in seen_feeds[-1]
+    assert abs(cls_vecs[0][0] - 1.0) < 1e-5 and abs(cls_vecs[0][1]) < 1e-5
+
+
+def test_parallel_diarization_ram_guard_and_health(client, monkeypatch):
+    from app.core.config import settings
+    from app.services.pipeline import should_parallelize_diarization
+    from app.services.registry import reset_registry
+
+    monkeypatch.setattr(settings, "whisper_device", "cpu")
+    monkeypatch.setattr(settings, "parallel_diarization", "auto")
+    assert should_parallelize_diarization(ram_gb=7.7) is False
+    assert should_parallelize_diarization(ram_gb=16.0) is True
+
+    monkeypatch.setattr(settings, "parallel_diarization", "true")
+    assert should_parallelize_diarization(ram_gb=7.7) is True
+    monkeypatch.setattr(settings, "whisper_device", "cuda")
+    assert should_parallelize_diarization(ram_gb=16.0) is False
+
+    # /api/health reports real effective diarization & embedding status instead of stale pyannote label.
+    monkeypatch.setattr(settings, "diarization_provider", "pyannote")
+    monkeypatch.setattr(settings, "huggingface_token", "")
+    monkeypatch.setattr(settings, "embedding_provider", "none")
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    reset_registry()
+    try:
+        res = client.get("/api/health")
+        assert res.status_code == 200
+        ai = res.json()["ai"]
+        assert ai["diarization_provider"] == "none"
+        assert ai["diarization_active"] is False
+        assert ai["embedding_provider"] == "keyword"
+        assert ai["llm_configured"] is False
+        assert isinstance(ai["low_memory_mode"], bool)
+    finally:
+        reset_registry()

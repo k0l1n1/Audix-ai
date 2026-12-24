@@ -1,7 +1,10 @@
 """Processing pipeline: audio -> transcript -> speakers -> parallel(embeddings, translation, AI analysis)."""
 from __future__ import annotations
 
+import ctypes
 import logging
+import os
+import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -170,6 +173,50 @@ def run_pipeline(
                 db.commit()
 
 
+def get_total_ram_gb() -> float | None:
+    """Return total physical memory in GiB using OS stdlib primitives, or None if unavailable."""
+    try:
+        if sys.platform == "win32":
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return round(stat.ullTotalPhys / (1024 ** 3), 2)
+        elif hasattr(os, "sysconf"):
+            pages = os.sysconf("SC_PHYS_PAGES")
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            if pages > 0 and page_size > 0:
+                return round((pages * page_size) / (1024 ** 3), 2)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def should_parallelize_diarization(ram_gb: float | None = None) -> bool:
+    """Run Whisper + pyannote concurrently only on CPU hosts with >= 12 GB RAM unless forced."""
+    mode = (settings.parallel_diarization or "auto").strip().lower()
+    if mode in {"false", "0", "no", "off"}:
+        return False
+    if settings.whisper_device == "cuda":
+        return False
+    if mode in {"true", "1", "yes", "on"}:
+        return True
+    total_ram = get_total_ram_gb() if ram_gb is None else ram_gb
+    return total_ram is None or total_ram >= 12.0
+
+
 def _transcribe_and_diarize(
     wav_path: Path,
     *,
@@ -177,9 +224,9 @@ def _transcribe_and_diarize(
     language: str | None,
     initial_prompt: str | None,
 ) -> tuple[object, list[DiarizationTurn], str | None]:
-    """Run Whisper and diarization concurrently when diarization is active and CPU-safe."""
+    """Run Whisper and diarization concurrently when diarization is active and CPU/RAM-safe."""
     use_diarizer = getattr(deps.diarizer, "name", "single") != "single"
-    can_parallel = use_diarizer and settings.whisper_device != "cuda"
+    can_parallel = use_diarizer and should_parallelize_diarization()
 
     if can_parallel:
         with ThreadPoolExecutor(max_workers=2, thread_name_prefix="voxai-asr") as pool:
@@ -352,7 +399,7 @@ def _process(
             if analyze and deps.llm is None:
                 warnings.append(
                     "AI summary and action items were skipped: no LLM is configured "
-                    "(set OPENAI_API_KEY and LLM_PROVIDER)."
+                    "(set LLM_API_KEY or OPENAI_API_KEY, and LLM_PROVIDER=openai)."
                 )
 
             # --- Run embeddings, translation, and AI analysis concurrently (DB writes happen back on this thread) ---
@@ -419,7 +466,7 @@ def analyze_existing_recording(
 ) -> None:
     """Re-run AI summary, action items, and missing embeddings on the existing edited transcript."""
     if llm is None:
-        raise LLMError("AI analysis needs an LLM provider. Set OPENAI_API_KEY and LLM_PROVIDER.")
+        raise LLMError("AI analysis needs an LLM provider. Set LLM_API_KEY (or OPENAI_API_KEY) and LLM_PROVIDER.")
     segments = sorted(rec.segments, key=lambda s: (s.start_time, s.segment_index))
     if not segments:
         raise PipelineError("This recording has no transcript segments to analyse.")
@@ -459,7 +506,7 @@ def proofread_existing_recording(
 ) -> int:
     """Fix ASR spelling/proper-noun errors on existing segments using recording metadata hints."""
     if llm is None:
-        raise LLMError("Proofreading needs an LLM provider. Set OPENAI_API_KEY and LLM_PROVIDER.")
+        raise LLMError("Proofreading needs an LLM provider. Set LLM_API_KEY (or OPENAI_API_KEY) and LLM_PROVIDER.")
     segments = sorted(rec.segments, key=lambda s: (s.start_time, s.segment_index))
     if not segments:
         raise PipelineError("This recording has no transcript segments to proofread.")
@@ -502,7 +549,7 @@ def translate_recording(
 ) -> int:
     """Translate existing transcript segments into target_language. Returns segment count."""
     if llm is None:
-        raise LLMError("Translation needs an LLM provider. Set OPENAI_API_KEY and LLM_PROVIDER.")
+        raise LLMError("Translation needs an LLM provider. Set LLM_API_KEY (or OPENAI_API_KEY) and LLM_PROVIDER.")
     segments = sorted(rec.segments, key=lambda s: s.start_time)
     if not segments:
         raise PipelineError("This recording has no transcript to translate.")

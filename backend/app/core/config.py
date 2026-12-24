@@ -101,6 +101,7 @@ class Settings(BaseSettings):
     sync_processing: bool = False
     enable_llm_proofread: bool = False
     audio_preprocess: bool = True
+    audio_denoise: bool = False
     ffmpeg_bin: str = "ffmpeg"
     ffprobe_bin: str = "ffprobe"
 

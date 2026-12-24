@@ -1,15 +1,30 @@
-"""Word error rate (WER) scoring for speech-recognition accuracy checks."""
+"""Word error rate (WER) and character error rate (CER) scoring for speech recognition."""
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
 
 _WORD_RE = re.compile(r"[a-z0-9']+")
+_PERCENT_RE = re.compile(r"(\d+)\s*%")
+_NUMBER_WORDS = {
+    "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+    "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
+    "eleven": "11", "twelve": "12", "thirteen": "13", "fourteen": "14", "fifteen": "15",
+    "sixteen": "16", "seventeen": "17", "eighteen": "18", "nineteen": "19",
+    "twenty": "20", "thirty": "30", "forty": "40", "fifty": "50",
+    "sixty": "60", "seventy": "70", "eighty": "80", "ninety": "90", "hundred": "100",
+}
 
 
-def normalize_words(text: str) -> list[str]:
+def normalize_words(text: str, *, normalize_numbers: bool = False) -> list[str]:
     """Lowercase, replace curly apostrophes and drop punctuation and extra spacing."""
-    return _WORD_RE.findall((text or "").lower().replace("\u2019", "'"))
+    cleaned = (text or "").lower().replace("\u2019", "'")
+    if normalize_numbers:
+        cleaned = _PERCENT_RE.sub(r"\1 percent", cleaned)
+    words = _WORD_RE.findall(cleaned)
+    if normalize_numbers:
+        return [_NUMBER_WORDS.get(w, w) for w in words]
+    return words
 
 
 @dataclass(frozen=True)
@@ -22,10 +37,10 @@ class WERResult:
     hypothesis_words: int
 
 
-def score(reference: str, hypothesis: str) -> WERResult:
+def score(reference: str, hypothesis: str, *, normalize_numbers: bool = False) -> WERResult:
     """Compare a reference transcript with a hypothesis using word-level edit distance."""
-    ref = normalize_words(reference)
-    hyp = normalize_words(hypothesis)
+    ref = normalize_words(reference, normalize_numbers=normalize_numbers)
+    hyp = normalize_words(hypothesis, normalize_numbers=normalize_numbers)
     if not ref:
         return WERResult(0.0, 0, 0, 0, 0, len(hyp))
 
@@ -61,6 +76,21 @@ def score(reference: str, hypothesis: str) -> WERResult:
     )
 
 
-def word_error_rate(reference: str, hypothesis: str) -> float:
+def word_error_rate(reference: str, hypothesis: str, *, normalize_numbers: bool = False) -> float:
     """Word error rate as a fraction (0.0 = perfect, 1.0 = every word wrong)."""
-    return score(reference, hypothesis).wer
+    return score(reference, hypothesis, normalize_numbers=normalize_numbers).wer
+
+
+def char_error_rate(reference: str, hypothesis: str, *, normalize_numbers: bool = False) -> float:
+    """Character error rate over normalized word strings (0.0 = exact match)."""
+    ref = " ".join(normalize_words(reference, normalize_numbers=normalize_numbers))
+    hyp = " ".join(normalize_words(hypothesis, normalize_numbers=normalize_numbers))
+    if not ref:
+        return 0.0
+    prev = list(range(len(hyp) + 1))
+    for i, rc in enumerate(ref, 1):
+        curr = [i] + [0] * len(hyp)
+        for j, hc in enumerate(hyp, 1):
+            curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (0 if rc == hc else 1))
+        prev = curr
+    return prev[-1] / len(ref)

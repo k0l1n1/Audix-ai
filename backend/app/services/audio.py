@@ -63,6 +63,18 @@ def probe_duration(path: str | Path) -> float:
 SPEECH_PREPROCESS_FILTER = "highpass=f=80,dynaudnorm=f=200:g=15:m=10:p=0.9"
 
 
+def build_preprocess_filter() -> str | None:
+    """Assemble the active ffmpeg audio filter chain from settings."""
+    parts: list[str] = []
+    if settings.audio_preprocess:
+        parts.append("highpass=f=80")
+    if settings.audio_denoise:
+        parts.append("afftdn=nf=-25")
+    if settings.audio_preprocess:
+        parts.append("dynaudnorm=f=200:g=15:m=10:p=0.9")
+    return ",".join(parts) if parts else None
+
+
 def convert_to_wav(src: str | Path, dst: str | Path, sample_rate: int = 16000) -> Path:
     """Convert any input to mono 16 kHz PCM WAV with speech-safe rumble filtering & dynamic leveling."""
     dst = Path(dst)
@@ -81,8 +93,9 @@ def convert_to_wav(src: str | Path, dst: str | Path, sample_rate: int = 16000) -
         "-ar",
         str(sample_rate),
     ]
-    if settings.audio_preprocess:
-        result = _run([*base_cmd, "-af", SPEECH_PREPROCESS_FILTER, "-c:a", "pcm_s16le", str(dst)])
+    filter_chain = build_preprocess_filter()
+    if filter_chain:
+        result = _run([*base_cmd, "-af", filter_chain, "-c:a", "pcm_s16le", str(dst)])
         if result.returncode == 0 and dst.exists():
             return dst
     result = _run([*base_cmd, "-c:a", "pcm_s16le", str(dst)])

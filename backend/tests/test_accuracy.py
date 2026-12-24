@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.services.accuracy import normalize_words, score, word_error_rate
+from app.services.accuracy import char_error_rate, normalize_words, score, word_error_rate
 
 
 def test_normalize_words_ignores_case_punctuation_and_curly_apostrophes():
@@ -30,3 +30,12 @@ def test_word_error_rate_counts_substitution_deletion_and_insertion():
 def test_word_error_rate_handles_empty_hypothesis_and_empty_reference():
     assert word_error_rate("one two three", "") == 1.0
     assert word_error_rate("", "anything") == 0.0
+
+
+def test_normalize_numbers_and_char_error_rate():
+    # Default strict scoring keeps number words distinct from digits.
+    assert word_error_rate("twelve percent in eighty milliseconds", "12% in 80 milliseconds") > 0.0
+    # Number-normalized scoring aligns spoken number words and percentages.
+    assert word_error_rate("twelve percent in eighty milliseconds", "12% in 80 milliseconds", normalize_numbers=True) == 0.0
+    assert char_error_rate("hello world", "hello world") == 0.0
+    assert 0.0 < char_error_rate("hello", "helo") < 0.3

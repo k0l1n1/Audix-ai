@@ -374,6 +374,9 @@ def test_convert_to_wav_applies_preprocessing_and_falls_back(tmp_path, monkeypat
 
     # When real ffmpeg is available, verify it succeeds on actual audio with preprocessing enabled.
     monkeypatch.undo()
+    monkeypatch.setattr(audio_mod.settings, "audio_denoise", True)
+    assert "afftdn=nf=-25" in (audio_mod.build_preprocess_filter() or "")
+    monkeypatch.setattr(audio_mod.settings, "audio_denoise", False)
     if shutil.which("ffmpeg"):
         from tests.support import make_wav_bytes
 

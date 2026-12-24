@@ -35,7 +35,7 @@ The repository contains `render.yaml` and `backend/Dockerfile`.
 1. Push this repository to GitHub.
 2. In Render: **New → Blueprint**, select the repo, apply the blueprint. It creates the
    `voxai-backend` web service from `backend/Dockerfile` with `INSTALL_AI=1` (ffmpeg +
-   faster-whisper, Whisper `small.en` pre-downloaded into the image) and health check `/api/health`.
+   faster-whisper, Whisper `distil-large-v3` upload model and `base.en` live model pre-downloaded into the image) and health check `/api/health`.
 3. Fill the `sync:false` environment variables in the Render dashboard:
 
    | Variable | Value |

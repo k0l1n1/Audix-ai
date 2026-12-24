@@ -40,7 +40,7 @@ class FasterWhisperProvider(TranscriptionProvider):
 
     def __init__(
         self,
-        model_name: str = "small.en",
+        model_name: str = "distil-large-v3",
         device: str = "auto",
         compute_type: str = "int8",
         *,

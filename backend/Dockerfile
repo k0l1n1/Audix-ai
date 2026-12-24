@@ -23,7 +23,7 @@ ARG INSTALL_AI=0
 RUN if [ "$INSTALL_AI" = "1" ]; then pip install -r requirements-ai.txt; fi
 
 # Pre-download the upload and live Whisper models into the image when AI extras are enabled.
-ARG WHISPER_MODEL=small.en
+ARG WHISPER_MODEL=distil-large-v3
 ARG WHISPER_LIVE_MODEL=base.en
 ENV WHISPER_MODEL=${WHISPER_MODEL} \
     WHISPER_LIVE_MODEL=${WHISPER_LIVE_MODEL}

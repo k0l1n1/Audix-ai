@@ -9,7 +9,7 @@ services:
     dockerContext: ./backend
     dockerBuildArgs:
       INSTALL_AI: "1"
-      WHISPER_MODEL: small.en
+      WHISPER_MODEL: distil-large-v3
     plan: standard
     healthCheckPath: /api/health
     autoDeploy: true
@@ -37,7 +37,7 @@ services:
       - key: WHISPER_PROVIDER
         value: faster_whisper
       - key: WHISPER_MODEL
-        value: small.en
+        value: distil-large-v3
       - key: WHISPER_LIVE_MODEL
         value: base.en
       - key: WHISPER_LANGUAGE

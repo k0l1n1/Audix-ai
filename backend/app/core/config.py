@@ -73,10 +73,11 @@ class Settings(BaseSettings):
 
     # --- Speech recognition ---
     whisper_provider: str = "faster_whisper"  # faster_whisper | openai
-    # English accuracy profile: small.en is clearly more accurate than base on noisy speech
-    # (6.9% vs 10.8% word error rate in our test) and still runs near real time on CPU.
-    # Other options: base (fast, lighter), medium.en / distil-large-v3 (more accurate, need a GPU).
-    whisper_model: str = "small.en"
+    # English accuracy profile: distil-large-v3 is an English-only distilled large-v3 model.
+    # It is the most accurate model that fits this machine (8 GB RAM, ~1.5 GB disk, ~1 GB RAM
+    # at int8). large-v3 is slightly more accurate but needs ~3 GB disk and about twice the RAM,
+    # so use it only on a GPU host. Smaller options: small.en, base.en.
+    whisper_model: str = "distil-large-v3"
     # Live transcription must keep up with 4s windows, so it uses a faster English model.
     whisper_live_model: str = "base.en"
     # Default spoken language when the client sends "auto". Empty string = auto-detect.

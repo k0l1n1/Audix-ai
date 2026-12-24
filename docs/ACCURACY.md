@@ -14,8 +14,91 @@ English-only checkpoints (`.en`, `distil-*`) always run as English, even if the 
 auto-detect. `WHISPER_LANGUAGE` defaults to `en`.
 
 You can change both models with `WHISPER_MODEL` and `WHISPER_LIVE_MODEL`. `large-v3` is slightly
-more accurate than `distil-large-v3`, but it needs ~3 GB disk and about twice the RAM (1.55B
-parameters), so use it only on a GPU host. Lighter CPU options: `small.en` and `base.en`.
+more accurate than `distil-large-v3`, but it has 1.55B parameters and needs a CUDA GPU to run at
+useful speed. See [Switching to large-v3 on a GPU host](#switching-to-large-v3-on-a-gpu-host).
+Lighter CPU options: `small.en` and `base.en`.
+
+## Switching to large-v3 on a GPU host
+
+`large-v3` is the most accurate Whisper model available. It is slightly more accurate for English
+than `distil-large-v3`, and it needs a CUDA GPU. This is a configuration change only: no code
+change is needed.
+
+### 1. Check the GPU and CUDA libraries
+
+`faster-whisper` runs models with CTranslate2, which needs CUDA 12 and cuDNN 9. Transcription does
+not need PyTorch.
+
+```bash
+nvidia-smi
+python -c "import ctranslate2; print(ctranslate2.get_cuda_device_count())"
+```
+
+The second command must print `1` or more. If it prints `0`, install the CUDA runtime libraries:
+
+```bash
+pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
+```
+
+On Windows, add the `nvidia/cublas/bin` and `nvidia/cudnn/bin` folders inside your Python
+`site-packages` folder to `PATH`. On Linux, add the same folders to `LD_LIBRARY_PATH`, or use a
+CUDA 12 base image, for example `nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04`.
+
+### 2. Set the environment variables
+
+In `.env` (or in your host environment):
+
+```dotenv
+WHISPER_MODEL=large-v3
+WHISPER_LIVE_MODEL=small.en
+WHISPER_DEVICE=cuda
+WHISPER_COMPUTE_TYPE=float16
+```
+
+- `WHISPER_MODEL=large-v3` is the upload model.
+- `WHISPER_LIVE_MODEL` stays smaller: use `small.en`, or keep `base.en`. Both models use the same
+device. Do not set both roles to `large-v3` unless you have free VRAM: each role loads its own
+copy of the weights (about 3 GB each at `float16`).
+- `WHISPER_DEVICE=cuda` forces the GPU. `auto` also picks CUDA when the check above passes.
+- `WHISPER_COMPUTE_TYPE=float16` is the accurate GPU mode. On CUDA, `int8` is changed to
+  `float16` automatically. On a 4 GB GPU, use `int8_float16` to use less VRAM with a small
+  accuracy cost.
+- Keep `WHISPER_BEAM_SIZE=5`; it works well on a GPU.
+
+### 3. Expected resources for large-v3
+
+These values are expected values, not measurements on this CPU-only laptop.
+
+| Resource | `distil-large-v3` (default) | `large-v3` |
+|---|---|---|
+| Parameters | ~756M | ~1.55B |
+| Model download | ~1.5 GB | ~3.1 GB |
+| GPU VRAM at `float16` | — | ~4 GB (weights plus working memory); use a GPU with 6 GB or more |
+| GPU VRAM at `int8_float16` | — | ~2.5 GB; fits a 4 GB GPU |
+| CPU RAM at `int8` | ~1 GB | ~3 GB; not for an 8 GB laptop |
+| CPU speed (i5-1235U) | RTF ~1.3 | expect about 2 times slower than `distil-large-v3` |
+| GPU speed | — | much faster than real time (RTF well below 0.1 on a recent NVIDIA GPU) |
+
+RTF is processing time divided by audio length. Lower is faster.
+
+### 4. Restart and check
+
+1. Restart the backend. On startup `warmup_models()` downloads `large-v3` the first time (~3.1 GB)
+   and loads both models.
+2. Open `http://127.0.0.1:8000/api/health`; it must return `200`.
+3. Score `large-v3` on your own clips:
+
+   ```bash
+   cd backend
+   python scripts/eval_wer.py --data-dir ../my_clips --models large-v3 --device cuda --compute-type float16
+   ```
+
+4. Upload one real recording and compare its transcript with the same recording from
+   `distil-large-v3`.
+
+If the backend reports a CUDA or cuDNN error, the CUDA libraries are missing or not on the library
+path. To return to the CPU setup, set `WHISPER_MODEL=distil-large-v3`, `WHISPER_DEVICE=cpu` and
+`WHISPER_COMPUTE_TYPE=int8`.
 
 ## Measured results
 
@@ -82,6 +165,6 @@ the folder with the results whenever you change a model or decoding setting.
 ## Improving accuracy next
 
 1. Grow the test set to at least 30–60 minutes of your real conversations.
-2. If you have a GPU, evaluate `large-v3` (slightly more accurate, needs ~3 GB disk and 2× RAM) with the same script.
+2. If you have a GPU, switch to `large-v3` (see [above](#switching-to-large-v3-on-a-gpu-host)) and score it with the same script.
 3. Use a hosted speech API (`WHISPER_PROVIDER=openai`) if you want stronger accuracy without GPU cost.
 4. For live use, compare `WHISPER_LIVE_MODEL=small.en` on a GPU machine; on CPU it does not keep up.

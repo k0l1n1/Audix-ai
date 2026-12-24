@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1
 # VoxAI backend image (FastAPI + ffmpeg). Build with AI extras:
 #   docker build --build-arg INSTALL_AI=1 -t voxai-backend ./backend
+# GPU host: build on a CUDA 12 runtime image with cuDNN 9, for example
+# nvidia/cuda:12.4.1-cudnn-runtime-ubuntu22.04. Then set WHISPER_MODEL=large-v3,
+# WHISPER_DEVICE=cuda and WHISPER_COMPUTE_TYPE=float16. See docs/ACCURACY.md.
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

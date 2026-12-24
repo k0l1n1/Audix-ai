@@ -35,6 +35,43 @@ def resolve_language(model_name: str, requested: str | None, default_language: s
     return _clean_language(requested) or _clean_language(default_language) or None
 
 
+def _cuda_available() -> bool:
+    """True when CTranslate2 can use a CUDA GPU."""
+    try:
+        import ctranslate2  # type: ignore
+
+        if ctranslate2.get_cuda_device_count() > 0:
+            return True
+    except Exception:  # noqa: BLE001 - library missing or CUDA runtime broken
+        pass
+    try:
+        import torch  # type: ignore
+
+        return bool(torch.cuda.is_available())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def resolve_device(device: str, *, cuda_available: bool | None = None) -> str:
+    """Turn WHISPER_DEVICE into "cpu" or "cuda". "auto" uses CUDA when it works."""
+    value = (device or "auto").strip().lower()
+    if value in {"cpu", "cuda"}:
+        return value
+    if cuda_available is None:
+        cuda_available = _cuda_available()
+    return "cuda" if cuda_available else "cpu"
+
+
+def resolve_compute_type(device: str, compute_type: str) -> str:
+    """Pick a compute type that the selected device supports."""
+    value = (compute_type or "int8").strip().lower()
+    if device == "cuda" and value in {"int8", "auto"}:
+        return "float16"
+    if device == "cpu" and value in {"float16", "int8_float16", "float16_int8"}:
+        return "int8"
+    return value
+
+
 class FasterWhisperProvider(TranscriptionProvider):
     name = "faster_whisper"
 
@@ -68,19 +105,8 @@ class FasterWhisperProvider(TranscriptionProvider):
                     raise TranscriptionError(
                         "faster-whisper is not installed. Run: pip install -r requirements-ai.txt"
                     ) from exc
-                device = self.device
-                if device == "auto":
-                    device = "cpu"
-                    try:  # pragma: no cover - needs CUDA
-                        import torch  # type: ignore
-
-                        if torch.cuda.is_available():
-                            device = "cuda"
-                    except ImportError:
-                        pass
-                compute_type = self.compute_type
-                if device == "cuda" and compute_type == "int8":
-                    compute_type = "float16"
+                device = resolve_device(self.device)
+                compute_type = resolve_compute_type(device, self.compute_type)
                 self._model = WhisperModel(
                     self.model_name,
                     device=device,

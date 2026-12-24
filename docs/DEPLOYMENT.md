@@ -60,6 +60,10 @@ Notes:
 - `DIARIZATION_PROVIDER=pyannote` requires accepting the model terms on Hugging Face for
   `pyannote/speaker-diarization-3.1` and a `HUGGINGFACE_TOKEN`. Without it the app falls back to
   single-speaker transcripts and says so in the UI.
+- GPU host: Render's standard plans have no GPU. To run `large-v3`, deploy the same image on a
+  CUDA 12 GPU host and set `WHISPER_MODEL=large-v3`, `WHISPER_DEVICE=cuda` and
+  `WHISPER_COMPUTE_TYPE=float16` (or `int8_float16` on a 4 GB GPU). Resource needs and the full
+  checklist are in [ACCURACY.md](ACCURACY.md#switching-to-large-v3-on-a-gpu-host).
 - LLM settings accept any OpenAI-compatible endpoint:
   `OPENAI_BASE_URL=https://api.groq.com/openai/v1`, OpenRouter, or `http://<ollama>:11434/v1`.
 - long audio runs in background threads (2 workers per instance). Increase workers / move to a job
@@ -104,6 +108,8 @@ To use Supabase Auth instead:
 ## 6. Environment variable reference
 
 See `.env.example` in the repository root for every variable with defaults and comments.
+For a GPU host, switch Whisper to `large-v3`: set `WHISPER_MODEL=large-v3`, `WHISPER_DEVICE=cuda`
+and `WHISPER_COMPUTE_TYPE=float16` (see [ACCURACY.md](ACCURACY.md#switching-to-large-v3-on-a-gpu-host)).
 
 | Group | Variables |
 |---|---|

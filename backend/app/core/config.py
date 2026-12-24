@@ -75,15 +75,19 @@ class Settings(BaseSettings):
     whisper_provider: str = "faster_whisper"  # faster_whisper | openai
     # English accuracy profile: distil-large-v3 is an English-only distilled large-v3 model.
     # It is the most accurate model that fits this machine (8 GB RAM, ~1.5 GB disk, ~1 GB RAM
-    # at int8). large-v3 is slightly more accurate but needs ~3 GB disk and about twice the RAM,
-    # so use it only on a GPU host. Smaller options: small.en, base.en.
+    # at int8). For a CUDA GPU set WHISPER_MODEL=large-v3 (~3.1 GB disk, ~4 GB VRAM at float16),
+    # WHISPER_DEVICE=cuda and WHISPER_COMPUTE_TYPE=float16. See docs/ACCURACY.md.
+    # Smaller options: small.en, base.en.
     whisper_model: str = "distil-large-v3"
     # Live transcription must keep up with 4s windows, so it uses a faster English model.
     whisper_live_model: str = "base.en"
     # Default spoken language when the client sends "auto". Empty string = auto-detect.
     # English-only models (.en, distil-*) always run as English.
     whisper_language: str = "en"
+    # auto = CUDA when CTranslate2 or torch sees a GPU, else CPU. cuda forces the GPU and fails
+    # if CUDA is missing. cpu forces CPU.
     whisper_device: str = "auto"
+    # int8 is for CPU; on CUDA int8 becomes float16. Use int8_float16 on a 4 GB GPU.
     whisper_compute_type: str = "int8"
     # Full-file transcription uses beam search for accuracy; live windows use greedy decoding for speed.
     whisper_beam_size: int = 5

@@ -186,6 +186,20 @@ def test_provider_applies_english_and_decode_settings():
     assert model.calls[-1]["language"] == "hi"
 
 
+def test_gpu_switch_resolves_device_and_compute_type():
+    from app.services.transcription.faster_whisper_provider import resolve_compute_type, resolve_device
+
+    assert resolve_device("cpu", cuda_available=True) == "cpu"
+    assert resolve_device("cuda", cuda_available=False) == "cuda"
+    assert resolve_device("auto", cuda_available=True) == "cuda"
+    assert resolve_device("auto", cuda_available=False) == "cpu"
+    assert resolve_compute_type("cuda", "int8") == "float16"
+    assert resolve_compute_type("cuda", "float16") == "float16"
+    assert resolve_compute_type("cuda", "int8_float16") == "int8_float16"
+    assert resolve_compute_type("cpu", "int8") == "int8"
+    assert resolve_compute_type("cpu", "float16") == "int8"
+
+
 def test_registry_separates_live_and_upload_models(monkeypatch):
     import app.services.registry as registry
 

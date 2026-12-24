@@ -154,9 +154,11 @@ All settings live in environment variables (see [`.env.example`](.env.example)).
 | `RATE_LIMIT_PER_MINUTE` | `120` | API/WS rate limit per client |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | `20` | Sign-in and sign-up attempts per client IP |
 | `WHISPER_PROVIDER` | `faster_whisper` | `faster_whisper` or `openai` (Whisper API) |
-| `WHISPER_MODEL` | `distil-large-v3` | English accuracy default (English-only distilled large-v3; most accurate model that fits 8 GB RAM). Use `small.en` / `base.en` for lighter and faster CPU runs, or `large-v3` on a GPU |
+| `WHISPER_MODEL` | `distil-large-v3` | English accuracy default (English-only distilled large-v3; most accurate model that fits 8 GB RAM). Use `small.en` / `base.en` for lighter and faster CPU runs, or `large-v3` on a GPU (see [GPU switch](docs/ACCURACY.md#switching-to-large-v3-on-a-gpu-host)) |
 | `WHISPER_LIVE_MODEL` | `base.en` | Faster model for live microphone windows (`WHISPER_MODEL` when empty); uploads use `WHISPER_MODEL` for accuracy |
 | `WHISPER_LANGUAGE` | `en` | Language used when the client sends `auto`; empty = auto-detect. English-only models always run as English |
+| `WHISPER_DEVICE` | `auto` | `auto` (CUDA when usable, else CPU), `cpu` or `cuda`. Set `cuda` on a GPU host |
+| `WHISPER_COMPUTE_TYPE` | `int8` | CPU precision. On CUDA, `int8` becomes `float16`; use `float16` or `int8_float16` on a GPU |
 | `WHISPER_BEAM_SIZE` / `WHISPER_LIVE_BEAM_SIZE` | `5` / `1` | Beam search for uploaded files (accuracy) and greedy decoding for live windows (speed) |
 | `WHISPER_CONDITION_ON_PREVIOUS_TEXT` | `true` | Carry context across segments of uploaded files for steadier wording |
 | `WHISPER_CPU_THREADS` | `0` | CPU threads for faster-whisper (`0` = library default) |

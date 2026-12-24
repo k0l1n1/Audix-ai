@@ -25,8 +25,9 @@ The app also works fully locally with SQLite and disk storage — see the README
 5. Verify the bucket `recordings` exists and is **private** (created by migration 0002).
 
 Embedding dimension note: the vector column is `vector(1536)` (OpenAI `text-embedding-3-small`).
-If you use local `sentence-transformers/all-MiniLM-L6-v2` (384 dims), alter the column to
-`vector(384)`, rebuild the HNSW index, and set `EMBEDDING_DIMENSIONS=384`.
+If you use local `sentence-transformers/all-MiniLM-L6-v2` (384 dims) via `EMBEDDING_PROVIDER=onnx` or
+`sentence_transformers`, alter the column to `vector(384)`, rebuild the HNSW index, and set
+`EMBEDDING_DIMENSIONS=384`.
 
 ## 2. Render (backend)
 
@@ -46,7 +47,8 @@ The repository contains `render.yaml` and `backend/Dockerfile`.
    | `SUPABASE_SERVICE_ROLE_KEY` | service role key (storage uploads) |
    | `SUPABASE_JWT_SECRET` | JWT secret (accept Supabase Auth tokens) |
    | `SUPABASE_ANON_KEY` | anon key |
-   | `OPENAI_API_KEY` | key for summaries, translation, chat, embeddings |
+   | `OPENAI_API_KEY` | fallback key for Whisper API / OpenAI LLM / OpenAI embeddings |
+   | `LLM_API_KEY` / `LLM_BASE_URL` | optional dedicated key + base URL for OpenAI-compatible LLMs (OpenAI, Groq, Gemini, OpenRouter) |
    | `HUGGINGFACE_TOKEN` | for pyannote diarization (or set `DIARIZATION_PROVIDER=none`) |
 
    `JWT_SECRET` is generated automatically. Add `psycopg[binary]` + `pgvector` to the image by
@@ -64,8 +66,10 @@ Notes:
   CUDA 12 GPU host and set `WHISPER_MODEL=large-v3`, `WHISPER_DEVICE=cuda` and
   `WHISPER_COMPUTE_TYPE=float16` (or `int8_float16` on a 4 GB GPU). Resource needs and the full
   checklist are in [ACCURACY.md](ACCURACY.md#switching-to-large-v3-on-a-gpu-host).
-- LLM settings accept any OpenAI-compatible endpoint:
-  `OPENAI_BASE_URL=https://api.groq.com/openai/v1`, OpenRouter, or `http://<ollama>:11434/v1`.
+- LLM settings accept any OpenAI-compatible endpoint via `LLM_BASE_URL` + `LLM_API_KEY` (or
+  `OPENAI_BASE_URL` + `OPENAI_API_KEY`): e.g. `https://api.groq.com/openai/v1`, OpenRouter, Gemini,
+  or `http://<ollama>:11434/v1`. Setting custom LLM endpoints will not break `EMBEDDING_PROVIDER=auto`;
+  for zero-PyTorch local semantic search, set `EMBEDDING_PROVIDER=onnx`.
 - long audio runs in background threads (2 workers per instance). Increase workers / move to a job
   queue for heavier load.
 
@@ -119,8 +123,8 @@ and `WHISPER_COMPUTE_TYPE=float16` (see [ACCURACY.md](ACCURACY.md#switching-to-l
 | Storage | `STORAGE_BACKEND`, `UPLOAD_DIR`, `MAX_UPLOAD_MB` |
 | Supabase | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, `SUPABASE_STORAGE_BUCKET` |
 | Speech | `WHISPER_PROVIDER`, `WHISPER_MODEL`, `WHISPER_LIVE_MODEL`, `WHISPER_LANGUAGE`, `WHISPER_DEVICE`, `WHISPER_COMPUTE_TYPE`, `WHISPER_BEAM_SIZE`, `WHISPER_LIVE_BEAM_SIZE`, `WHISPER_CONDITION_ON_PREVIOUS_TEXT`, `WHISPER_CPU_THREADS`, `TRANSCRIPTION_MODEL` |
-| LLM | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `LLM_PROVIDER`, `LLM_MODEL`, `LLM_TEMPERATURE` |
-| Embeddings | `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `SENTENCE_TRANSFORMER_MODEL` |
-| Diarization | `DIARIZATION_PROVIDER`, `HUGGINGFACE_TOKEN`, `PYANNOTE_MODEL`, `MAX_SPEAKERS` |
-| Processing | `SYNC_PROCESSING` (tests only) |
+| LLM | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_TEMPERATURE` |
+| Embeddings | `EMBEDDING_PROVIDER` (`auto` / `openai` / `onnx` / `sentence_transformers` / `none`), `EMBEDDING_API_KEY`, `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `ONNX_EMBEDDING_MODEL`, `SENTENCE_TRANSFORMER_MODEL` |
+| Diarization | `DIARIZATION_PROVIDER`, `HUGGINGFACE_TOKEN`, `PYANNOTE_MODEL`, `MAX_SPEAKERS`, `PARALLEL_DIARIZATION` |
+| Processing | `AUDIO_PREPROCESS`, `AUDIO_DENOISE`, `ENABLE_LLM_PROOFREAD`, `SYNC_PROCESSING` (tests only) |
 | Frontend | `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL`, `NEXT_PUBLIC_SITE_URL` |

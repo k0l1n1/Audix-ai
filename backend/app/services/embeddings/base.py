@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import platform
 import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -12,13 +13,30 @@ import httpx
 
 from app.core.http import get_http_client
 
-ONNX_MODEL_CANDIDATES = (
-    "onnx/model_quantized.onnx",
-    "onnx/model_qint8_avx2.onnx",
-    "onnx/model.onnx",
-    "model_quantized.onnx",
-    "model.onnx",
-)
+
+def _onnx_model_candidates() -> tuple[str, ...]:
+    arch = platform.machine().lower()
+    if arch in {"arm64", "aarch64"}:
+        return (
+            "onnx/model_quantized.onnx",
+            "onnx/model_qint8_arm64.onnx",
+            "onnx/model_O4.onnx",
+            "onnx/model.onnx",
+            "model_quantized.onnx",
+            "model.onnx",
+        )
+    return (
+        "onnx/model_quantized.onnx",
+        "onnx/model_quint8_avx2.onnx",
+        "onnx/model_qint8_avx2.onnx",
+        "onnx/model_O4.onnx",
+        "onnx/model.onnx",
+        "model_quantized.onnx",
+        "model.onnx",
+    )
+
+
+ONNX_MODEL_CANDIDATES = _onnx_model_candidates()
 
 
 class EmbeddingError(RuntimeError):

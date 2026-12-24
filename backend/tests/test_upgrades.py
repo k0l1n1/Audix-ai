@@ -553,6 +553,9 @@ def test_parallel_diarization_ram_guard_and_health(client, monkeypatch):
     assert should_parallelize_diarization(ram_gb=7.7) is True
     monkeypatch.setattr(settings, "whisper_device", "cuda")
     assert should_parallelize_diarization(ram_gb=16.0) is False
+    monkeypatch.setattr(settings, "whisper_device", "auto")
+    assert should_parallelize_diarization(ram_gb=16.0, cuda_available=True) is False
+    assert should_parallelize_diarization(ram_gb=16.0, cuda_available=False) is True
 
     # /api/health reports real effective diarization & embedding status instead of stale pyannote label.
     monkeypatch.setattr(settings, "diarization_provider", "pyannote")

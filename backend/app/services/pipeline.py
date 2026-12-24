@@ -204,12 +204,14 @@ def get_total_ram_gb() -> float | None:
     return None
 
 
-def should_parallelize_diarization(ram_gb: float | None = None) -> bool:
+def should_parallelize_diarization(ram_gb: float | None = None, *, cuda_available: bool | None = None) -> bool:
     """Run Whisper + pyannote concurrently only on CPU hosts with >= 12 GB RAM unless forced."""
+    from app.services.transcription.faster_whisper_provider import resolve_device
+
     mode = (settings.parallel_diarization or "auto").strip().lower()
     if mode in {"false", "0", "no", "off"}:
         return False
-    if settings.whisper_device == "cuda":
+    if resolve_device(settings.whisper_device, cuda_available=cuda_available) == "cuda":
         return False
     if mode in {"true", "1", "yes", "on"}:
         return True

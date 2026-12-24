@@ -123,6 +123,17 @@ meeting clip they also returned the same words: `small.en` took 3.8 s and `disti
 17.4 s (beam 5, CPU, model load excluded). The larger model has more headroom on harder audio
 (accents, background noise, long meetings), but short clean clips do not show a gap.
 
+Nine-clip benchmark (`286` words, `131.92 s` audio across clean, noisy, phone-band, fast, long, and unprompted domain-term clips with `--normalize-numbers --show-cer`):
+
+| Model (mode, beam) | WER | CER | RTF (CPU) |
+|---|---|---|---|
+| `small.en` (`upload`, beam 5) | **2.8%** (`8/286`) | **0.6%** | **0.291** (`38.38 s`) |
+| `distil-large-v3` (`upload`, beam 5) | 8.7% (`25/286`) | 1.8% | 1.124 (`148.29 s`) |
+| `base.en` (`live`, beam 1) | 8.0% (`23/286`) | 2.1% | 0.401 (`52.87 s`) |
+| `small.en` (`live`, beam 1) | 3.8% (`11/286`) | 1.0% | 1.310 (`172.86 s`) |
+
+`distil-large-v3` stayed at `0.0%–3.2%` WER on standard/noisy clips (`clean_zira`, `fast_david`, `phone_band`, `sample_e2e`), while unprompted `domain_terms.wav` triggered `12` insertion tokens (`105.6%` WER) compared with `small.en` (`22.2%` WER). On CPU, `small.en` runs ~3.9× faster (`0.291` vs `1.124` RTF), while `base.en` stays well under `1.0` RTF (`0.401`) for live windows.
+
 Speed on the development laptop (Intel i5-1235U, 7.7 GB RAM, no GPU, `int8`):
 
 | Task | Result |
@@ -153,10 +164,14 @@ my_clips/
 Run from `backend/`:
 
 ```bash
-python scripts/eval_wer.py --data-dir ../my_clips --models distil-large-v3,small.en
+python scripts/eval_wer.py --data-dir ../my_clips --models distil-large-v3,small.en --mode both --normalize-numbers --show-cer
 # or score the model configured in .env:
 python scripts/eval_wer.py --data-dir ../my_clips --models settings
 ```
+
+Key flags: `--mode {upload,live,both}` (benchmark full-file upload vs chunked live sliding windows),
+`--prompt "..."` (test vocabulary hints), `--normalize-numbers` (`12%` ↔ `12 percent`), and
+`--show-cer` (character error rate alongside WER and RTF).
 
 The script prints WER per file (with substitutions, deletions and insertions) and the total per model.
 Add difficult audio to the folder: accents, fast speech, background noise, multiple speakers. Keep

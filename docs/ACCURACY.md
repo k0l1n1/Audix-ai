@@ -7,14 +7,15 @@ the percentage of words that differ from a reference transcript after lowercasin
 
 | Role | Default model | Why |
 |---|---|---|
-| Uploaded files | `small.en` | Higher accuracy; beam search (5), context carried across segments, VAD split at 500 ms pauses |
+| Uploaded files | `distil-large-v3` | Most accurate English model that fits 8 GB RAM (~1.5 GB disk, ~1 GB RAM at int8); English-only distilled large-v3; beam search (5), context carried across segments, VAD split at 500 ms pauses |
 | Live microphone windows | `base.en` | Fast enough for 4 s windows with 0.7 s overlap on CPU; greedy decoding (beam 1), no previous-text context |
 
 English-only checkpoints (`.en`, `distil-*`) always run as English, even if the client asks for
 auto-detect. `WHISPER_LANGUAGE` defaults to `en`.
 
-You can change both models with `WHISPER_MODEL` and `WHISPER_LIVE_MODEL`. On a GPU, try `medium.en`
-or `distil-large-v3`. Without a GPU, `small.en` is the accuracy sweet spot.
+You can change both models with `WHISPER_MODEL` and `WHISPER_LIVE_MODEL`. `large-v3` is slightly
+more accurate than `distil-large-v3`, but it needs ~3 GB disk and about twice the RAM (1.55B
+parameters), so use it only on a GPU host. Lighter CPU options: `small.en` and `base.en`.
 
 ## Measured results
 

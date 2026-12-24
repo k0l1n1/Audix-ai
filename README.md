@@ -179,14 +179,18 @@ clips with matching `.txt` reference transcripts by word error rate (WER):
 
 ```bash
 cd backend
-python scripts/eval_wer.py --data-dir path/to/clips --models small.en,base.en
+python scripts/eval_wer.py --data-dir path/to/clips --models distil-large-v3,small.en
 ```
 
-Our English test set (1 JFK clip + 5 TTS clips, each also mixed with background noise):
+Default models: `distil-large-v3` for uploaded files (English-only, ~1.5 GB disk, ~1 GB RAM) and
+`base.en` for live windows.
 
-- Clean speech: `base` and `small.en` both near 0% WER.
-- Noisy speech: `small.en` **6.9%** WER vs `base` **10.8%** WER.
-- 73 s real recording transcribed with `small.en`: 18.5 s (~4× real time on CPU).
+- Earlier test set (1 JFK clip + 5 TTS clips, each also mixed with background noise): clean speech
+  near 0% WER; noisy speech `small.en` **6.9%** vs `base` **10.8%**.
+- New check with the default model (3 TTS clips clean + noisy, 152 words): `small.en` and
+  `distil-large-v3` both **2.6%** WER (same two number-formatting substitutions).
+- On a 13.3 s real meeting clip both models returned the same words: `distil-large-v3` took 17.4 s
+  and `small.en` 3.8 s on CPU (beam 5, `int8`).
 - Live windows with `base.en`: keeps up at ~2.85× real time on CPU.
 
 Method, model roles and next steps: [`docs/ACCURACY.md`](docs/ACCURACY.md).

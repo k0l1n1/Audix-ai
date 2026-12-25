@@ -559,6 +559,72 @@ def test_onnx_embedding_provider_mean_and_cls_pooling_mocked(tmp_path, monkeypat
     assert abs(cls_vecs[0][0] - 1.0) < 1e-5 and abs(cls_vecs[0][1]) < 1e-5
 
 
+def test_onnx_embedding_provider_supports_tokenizers_v1_compile_api(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    import numpy as np
+    import onnxruntime as ort
+    import tokenizers as tok_mod
+    from app.services.embeddings.base import OnnxEmbeddingProvider
+
+    model_dir = tmp_path / "tok-v1"
+    (model_dir / "onnx").mkdir(parents=True)
+    (model_dir / "1_Pooling").mkdir(parents=True)
+    (model_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    (model_dir / "onnx" / "model_quantized.onnx").write_bytes(b"placeholder")
+    (model_dir / "1_Pooling" / "config.json").write_text(
+        json.dumps({"pooling_mode_mean_tokens": True, "pooling_mode_cls_token": False}),
+        encoding="utf-8",
+    )
+
+    class FakeCompiledTokenizer:
+        def __init__(self, pad_id: int) -> None:
+            self.pad_id = pad_id
+
+        def token_to_id(self, tok: str):
+            return 0 if tok == "[PAD]" else None
+
+        def encode_batch(self, batch):
+            return [SimpleNamespace(ids=[2, self.pad_id], attention_mask=[1, 0]) for _ in batch]
+
+    class FakeEditableTokenizerV1:
+        # Deliberately omits token_to_id and encode_batch (tokenizers >= 1.0 API)
+        def __init__(self) -> None:
+            self.pad_id = None
+            self.trunc = None
+
+        @classmethod
+        def from_file(cls, _path: str):
+            return cls()
+
+        def enable_truncation(self, max_length: int):
+            self.trunc = max_length
+
+        def enable_padding(self, pad_id: int = 0, pad_token: str = "[PAD]"):
+            self.pad_id = pad_id
+
+        def compile(self):
+            return FakeCompiledTokenizer(0 if self.pad_id is None else self.pad_id)
+
+    class FakeSession:
+        def get_inputs(self):
+            return [SimpleNamespace(name="input_ids"), SimpleNamespace(name="attention_mask")]
+
+        def run(self, _outputs, feed):
+            batch, seq = feed["input_ids"].shape
+            arr = np.zeros((batch, seq, 2), dtype=np.float32)
+            arr[:, 0, :] = [3.0, 4.0]
+            return [arr]
+
+    monkeypatch.setattr(tok_mod, "Tokenizer", FakeEditableTokenizerV1)
+    monkeypatch.setattr(ort, "InferenceSession", lambda *a, **kw: FakeSession())
+
+    provider = OnnxEmbeddingProvider(str(model_dir))
+    vecs = provider.embed(["hello"])
+    assert len(vecs) == 1
+    assert abs(vecs[0][0] - 0.6) < 1e-5 and abs(vecs[0][1] - 0.8) < 1e-5
+
+
 def test_parallel_diarization_ram_guard_and_health(client, monkeypatch):
     from app.core.config import settings
     from app.services.pipeline import should_parallelize_diarization

@@ -168,6 +168,44 @@ def has_cached_onnx_model(model_name: str) -> bool:
     return _resolve_local_onnx_files(model_name) is not None
 
 
+def _configure_tokenizer(tok_path: str, *, max_length: int = 512):
+    """Load and configure a HuggingFace Tokenizer across tokenizers 0.x and 1.0+."""
+    from tokenizers import Tokenizer  # type: ignore
+
+    tokenizer = Tokenizer.from_file(tok_path)
+    compile_fn = getattr(tokenizer, "compile", None)
+    if callable(compile_fn):
+        # tokenizers >= 1.0 splits editable Tokenizer config from CompiledTokenizer execution.
+        probe = compile_fn()
+        pad_id = _lookup_pad_id(probe)
+        if hasattr(tokenizer, "enable_truncation"):
+            tokenizer.enable_truncation(max_length=max_length)
+        if hasattr(tokenizer, "enable_padding"):
+            tokenizer.enable_padding(pad_id=pad_id, pad_token="[PAD]")
+        return compile_fn()
+
+    pad_id = _lookup_pad_id(tokenizer)
+    if hasattr(tokenizer, "enable_truncation"):
+        tokenizer.enable_truncation(max_length=max_length)
+    if hasattr(tokenizer, "enable_padding"):
+        tokenizer.enable_padding(pad_id=pad_id, pad_token="[PAD]")
+    return tokenizer
+
+
+def _lookup_pad_id(tokenizer: object) -> int:
+    token_to_id = getattr(tokenizer, "token_to_id", None)
+    if callable(token_to_id):
+        pad = token_to_id("[PAD]")
+        if pad is not None:
+            return int(pad)
+    get_vocab = getattr(tokenizer, "get_vocab", None)
+    if callable(get_vocab):
+        vocab = get_vocab()
+        if isinstance(vocab, dict) and vocab.get("[PAD]") is not None:
+            return int(vocab["[PAD]"])
+    return 0
+
+
 class OnnxEmbeddingProvider(EmbeddingProvider):
     """Lightweight local CPU embeddings via onnxruntime + tokenizers (no PyTorch required)."""
 
@@ -220,17 +258,12 @@ class OnnxEmbeddingProvider(EmbeddingProvider):
             if self._session is None:
                 try:
                     import onnxruntime as ort  # type: ignore
-                    from tokenizers import Tokenizer  # type: ignore
+                    import tokenizers  # noqa: F401 - type: ignore
                 except ImportError as exc:
                     raise EmbeddingError("onnxruntime and tokenizers are required for ONNX embeddings.") from exc
 
                 onnx_path, tok_path, pooling = self._download_onnx_files()
-                tokenizer = Tokenizer.from_file(tok_path)
-                pad_id = tokenizer.token_to_id("[PAD]")
-                if pad_id is None:
-                    pad_id = 0
-                tokenizer.enable_truncation(max_length=512)
-                tokenizer.enable_padding(pad_id=pad_id, pad_token="[PAD]")
+                tokenizer = _configure_tokenizer(tok_path, max_length=512)
 
                 sess_opts = ort.SessionOptions()
                 sess_opts.intra_op_num_threads = min(4, max(1, os.cpu_count() or 2))

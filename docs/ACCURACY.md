@@ -127,6 +127,30 @@ If the backend reports a CUDA or cuDNN error, the CUDA libraries are missing or 
 path. To return to the CPU setup, set `WHISPER_MODEL=distil-large-v3`, `WHISPER_DEVICE=cpu` and
 `WHISPER_COMPUTE_TYPE=int8`.
 
+## CPU verification on read English
+
+The first eight clips in ID order from the [LibriSpeech clean validation subset](https://huggingface.co/datasets/hf-internal-testing/librispeech_asr_dummy)
+cover one reader, 86.345 seconds and 200 reference words. IDs run from 1272-128104-0000 through
+1272-128104-0007. These results do not establish accuracy on meetings or other languages.
+
+| Run | Model | Window | Word errors | WER | RTF |
+|---|---|---|---|---|---|
+| Original live | `base.en` | 4 s | 31/200 | 15.5% | — |
+| Updated live | `base` | 4 s | 22/200 | 11.0% | 0.741 |
+| Longer live window | `base` | 8 s | 19/200 | 9.5% | 0.506 |
+| Updated upload | `small` | Full file | 16/200 | 8.0% | 1.064 |
+
+All runs used CPU int8, two inference threads, faster-whisper 1.2.1 and CTranslate2 4.9.5.
+Live runs used beam 1, 1.2 seconds of overlap and unfiltered 16 kHz mono PCM. Original live used
+the engine from `fe547a4` with English-only recognition. Updated runs used auto-detection.
+The same Unicode scorer was applied with strict number formatting. The original live timing
+overlapped another job and is excluded from speed comparisons. The upload used beam 5 with default
+preprocessing. No custom prompt, proofreading or optional retry was used.
+
+Four seconds remains the interactive default to reduce waiting for the first caption. Try eight
+seconds when throughput is more important. The difference on a small sample can be sensitive to
+one utterance. A separate four-second digital silence test produced zero words in both updated modes.
+
 ## Historical English results
 
 These measurements used earlier models, scoring and preprocessing. Rerun the same recordings with

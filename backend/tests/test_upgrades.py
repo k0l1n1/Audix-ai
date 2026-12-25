@@ -594,3 +594,34 @@ def test_parallel_diarization_ram_guard_and_health(client, monkeypatch):
         assert isinstance(ai["low_memory_mode"], bool)
     finally:
         reset_registry()
+
+
+def test_auto_push_targets_active_branch(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "auto_push.py"
+    spec = importlib.util.spec_from_file_location("auto_push_mod", script)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    calls: list[tuple[str, ...]] = []
+
+    def fake_git(*args: str):
+        calls.append(args)
+        if args == ("rev-parse", "--abbrev-ref", "HEAD"):
+            return SimpleNamespace(returncode=0, stdout="fix/ci-and-auto-push\n", stderr="")
+        if args == ("status", "--porcelain"):
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if args[:2] == ("rev-parse", "--verify"):
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if args[:2] == ("rev-list", "--count"):
+            return SimpleNamespace(returncode=0, stdout="1\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.delenv("AUTO_PUSH_BRANCH", raising=False)
+    monkeypatch.setattr(mod, "git", fake_git)
+    mod.sync_once()
+    assert ("push", "-u", "origin", "HEAD:fix/ci-and-auto-push") in calls

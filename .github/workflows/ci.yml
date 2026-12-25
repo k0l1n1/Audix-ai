@@ -24,7 +24,9 @@ jobs:
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt numpy onnxruntime tokenizers huggingface_hub
+          pip install -r requirements.txt -r requirements-dev.txt "faster-whisper>=1.2,<2" "av>=14,<19"
+      - name: Install FFmpeg for speech tests
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Run pytest
         run: pytest -v --tb=short
 

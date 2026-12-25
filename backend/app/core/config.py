@@ -4,6 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -73,17 +74,13 @@ class Settings(BaseSettings):
 
     # --- Speech recognition ---
     whisper_provider: str = "faster_whisper"  # faster_whisper | openai
-    # English accuracy profile: distil-large-v3 is an English-only distilled large-v3 model.
-    # It is the most accurate model that fits this machine (8 GB RAM, ~1.5 GB disk, ~1 GB RAM
-    # at int8). For a CUDA GPU set WHISPER_MODEL=large-v3 (~3.1 GB disk, ~4 GB VRAM at float16),
-    # WHISPER_DEVICE=cuda and WHISPER_COMPUTE_TYPE=float16. See docs/ACCURACY.md.
-    # Smaller options: small.en, base.en.
-    whisper_model: str = "distil-large-v3"
-    # Live transcription must keep up with 4s windows, so it uses a faster English model.
-    whisper_live_model: str = "base.en"
-    # Default spoken language when the client sends "auto". Empty string = auto-detect.
-    # English-only models (.en, distil-*) always run as English.
-    whisper_language: str = "en"
+    # Multilingual CPU defaults. Leave language empty for automatic detection.
+    whisper_model: str = "small"
+    whisper_live_model: str = "base"
+    whisper_language: str = ""
+    whisper_retry_uncertain: bool = False
+    whisper_vocabulary: str = ""
+    audio_adaptive: bool = False
     # auto = CUDA when CTranslate2 or torch sees a GPU, else CPU. cuda forces the GPU and fails
     # if CUDA is missing. cpu forces CPU.
     whisper_device: str = "auto"
@@ -92,6 +89,7 @@ class Settings(BaseSettings):
     # Full-file transcription uses beam search for accuracy; live windows use greedy decoding for speed.
     whisper_beam_size: int = 5
     whisper_live_beam_size: int = 1
+    whisper_live_window_seconds: float = Field(default=4.0, ge=2.0, le=12.0)
     whisper_condition_on_previous_text: bool = True
     whisper_cpu_threads: int = 0  # 0 = library default
     openai_api_key: str | None = None

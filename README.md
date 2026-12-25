@@ -154,9 +154,13 @@ All settings live in environment variables (see [`.env.example`](.env.example)).
 | `RATE_LIMIT_PER_MINUTE` | `120` | API/WS rate limit per client |
 | `AUTH_RATE_LIMIT_PER_MINUTE` | `20` | Sign-in and sign-up attempts per client IP |
 | `WHISPER_PROVIDER` | `faster_whisper` | `faster_whisper` or `openai` (Whisper API) |
-| `WHISPER_MODEL` | `distil-large-v3` | English accuracy default (English-only distilled large-v3; most accurate model that fits 8 GB RAM). Use `small.en` / `base.en` for lighter and faster CPU runs, or `large-v3` on a GPU (see [GPU switch](docs/ACCURACY.md#switching-to-large-v3-on-a-gpu-host)) |
-| `WHISPER_LIVE_MODEL` | `base.en` | Faster model for live microphone windows (`WHISPER_MODEL` when empty); uploads use `WHISPER_MODEL` for accuracy |
-| `WHISPER_LANGUAGE` | `en` | Language used when the client sends `auto`; empty = auto-detect. English-only models always run as English |
+| `WHISPER_MODEL` | `small` | Multilingual uploads |
+| `WHISPER_LIVE_MODEL` | `base` | Multilingual microphone windows |
+| `WHISPER_LIVE_WINDOW_SECONDS` | 4 | Window duration from 2 to 12 seconds |
+| `WHISPER_LANGUAGE` | empty | Detect language when the user selects auto |
+| `WHISPER_VOCABULARY` | empty | Shared public terms, comma separated |
+| `WHISPER_RETRY_UNCERTAIN` | false | Retry up to four short low-confidence spans locally |
+| `AUDIO_ADAPTIVE` | false | Skip dynamic leveling on loud inputs |
 | `WHISPER_DEVICE` | `auto` | `auto` (CUDA when usable, else CPU), `cpu` or `cuda`. Set `cuda` on a GPU host |
 | `WHISPER_COMPUTE_TYPE` | `int8` | CPU precision. On CUDA, `int8` becomes `float16`; use `float16` or `int8_float16` on a GPU |
 | `WHISPER_BEAM_SIZE` / `WHISPER_LIVE_BEAM_SIZE` | `5` / `1` | Beam search for uploaded files (accuracy) and greedy decoding for live windows (speed) |
@@ -181,15 +185,18 @@ clips with matching `.txt` reference transcripts by word error rate (WER):
 
 ```bash
 cd backend
-python scripts/eval_wer.py --data-dir path/to/clips --models distil-large-v3,small.en
+python scripts/eval_wer.py --data-dir path/to/clips --models settings --mode both
 ```
 
-Default models: `distil-large-v3` for uploaded files (English-only, ~1.5 GB disk, ~1 GB RAM) and
-`base.en` for live windows.
+The defaults support multilingual uploads and live transcription. When upgrading, update
+existing environment overrides and apply migrations through `0004_transcript_quality.sql`.
+See [accuracy and upgrade notes](docs/ACCURACY.md) for evaluation instructions.
+
+Historical English measurements with the previous scorer follow.
 
 - Earlier test set (1 JFK clip + 5 TTS clips, each also mixed with background noise): clean speech
   near 0% WER; noisy speech `small.en` **6.9%** vs `base` **10.8%**.
-- New check with the default model (3 TTS clips clean + noisy, 152 words): `small.en` and
+- Earlier English benchmark (3 TTS clips clean + noisy, 152 words): `small.en` and
   `distil-large-v3` both **2.6%** WER (same two number-formatting substitutions).
 - On a 13.3 s real meeting clip both models returned the same words: `distil-large-v3` took 17.4 s
   and `small.en` 3.8 s on CPU (beam 5, `int8`).
@@ -201,7 +208,7 @@ Method, model roles and next steps: [`docs/ACCURACY.md`](docs/ACCURACY.md).
 
 ## Using Supabase (production database and storage)
 
-1. Run `supabase/migrations/0001_init.sql` then `0002_rls_and_storage.sql` in the Supabase SQL
+1. Run `supabase/migrations/0001_init.sql` through `0004_transcript_quality.sql` in order in the Supabase SQL
    Editor (or `supabase db push`). This creates all tables, indexes, the pgvector column + HNSW
    index, the `match_transcript_segments` function, RLS policies, and the private `recordings`
    bucket with storage policies.
@@ -222,9 +229,9 @@ A ready `render.yaml` and `backend/Dockerfile` (ffmpeg + Whisper pre-download wi
 
 1. The browser opens the microphone and an AudioWorklet streams 16 kHz PCM16 frames over
    `/api/ws/transcribe?token=…`.
-2. The server buffers frames, runs Whisper on overlapping ~4 s windows (0.7 s overlap) in a worker
+2. The server buffers frames, runs Whisper on overlapping 4 s windows (1.2 s overlap by default) in a worker
    thread, shifts timestamps to stream time and drops segments inside already-shown audio.
-3. A small RMS gate skips silent windows. Pause suspends capture; the UI shows a clear recording
+3. An energy gate and optional Silero voice detector skip silent windows. Pause suspends capture; the UI shows a clear recording
    banner and asks for participant consent.
 4. Meanwhile MediaRecorder records the session. On stop the blob is uploaded and the recording page
    runs the full pipeline (diarization, summary, action items, embeddings) in the background.

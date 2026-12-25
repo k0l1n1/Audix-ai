@@ -24,7 +24,8 @@ from app.db.models import (
 )
 from app.services.analysis import analyze_long_transcript
 from app.services.audio import AudioError, convert_to_wav, probe_duration
-from app.services.diarization.base import DiarizationTurn, SpeakerDiarizationProvider, assign_speakers
+from app.services.diarization.base import DiarizationTurn, SpeakerDiarizationProvider, assign_speakers, split_speaker_turns
+from app.services.quality import retry_uncertain
 from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
 from app.services.formatting import format_timestamp, same_language
 from app.services.llm.base import LLMError, LLMProvider
@@ -326,6 +327,10 @@ def _process(
                 raise PipelineError("No speech was detected in this audio.")
             _set_progress(db, rec, 50)
 
+            segments_data = split_speaker_turns(transcription.segments, turns)
+            if settings.whisper_retry_uncertain:
+                retry_uncertain(deps.transcriber, wav_path, segments_data, rec.language, prompt_hint)
+
             # --- Persist speakers + segments (replace old ones on reprocess) ---
             db.execute(delete(TranscriptSegment).where(TranscriptSegment.recording_id == rec.id))
             db.execute(delete(Speaker).where(Speaker.recording_id == rec.id))
@@ -353,8 +358,8 @@ def _process(
                 speaker_rows[label] = row
             db.flush()
 
-            segments_data = transcription.segments
-            assigned = assign_speakers(segments_data, turns)
+            fallback = iter(assign_speakers([s for s in segments_data if not s.speaker_label], turns))
+            assigned = [label_map[s.speaker_label] if s.speaker_label else next(fallback) for s in segments_data]
             segments: list[TranscriptSegment] = []
             for idx, (seg_data, label) in enumerate(zip(segments_data, assigned)):
                 speaker = speaker_rows.get(label) or speaker_rows[labels[0]]
@@ -365,6 +370,9 @@ def _process(
                     start_time=round(max(0.0, seg_data.start), 3),
                     end_time=round(max(seg_data.start, seg_data.end), 3),
                     original_text=seg_data.text.strip(),
+                    raw_text=seg_data.first_pass or seg_data.text.strip(),
+                    correction_source="retry" if seg_data.first_pass else None,
+                    confidence=seg_data.confidence,
                     language=rec.language,
                 )
                 db.add(row)
@@ -384,7 +392,9 @@ def _process(
                         context_hint=prompt_hint,
                     )
                     for seg, fixed in zip(segments, corrected):
-                        seg.original_text = fixed
+                        if fixed != seg.original_text:
+                            seg.correction_source = "proofread"
+                            seg.original_text = fixed
                     rec.word_count = compute_word_count(segments)
                 except LLMError as exc:
                     logger.warning("LLM proofreading skipped for %s: %s", recording_id, exc)
@@ -520,11 +530,16 @@ def proofread_existing_recording(
         tags=list(rec.tags or []),
         speaker_names=[s.display_name for s in rec.speakers if s.display_name],
     )
-    corrected = proofread_texts(llm, [s.original_text for s in segments], context_hint=context_hint)
+    segments_to_check = [s for s in segments if s.correction_source != "user"]
+    corrected = proofread_texts(llm, [s.original_text for s in segments_to_check], context_hint=context_hint)
 
     changed: list[TranscriptSegment] = []
-    for seg, fixed in zip(segments, corrected):
+    for seg, fixed in zip(segments_to_check, corrected):
         if fixed and fixed != seg.original_text:
+            seg.raw_text = seg.raw_text or seg.original_text
+            seg.correction_source = "proofread"
+            seg.translated_text = None
+            seg.embedding = None
             seg.original_text = fixed
             changed.append(seg)
 

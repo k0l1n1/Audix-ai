@@ -352,6 +352,10 @@ export function TranscriptTab({
                     >
                       <span className="mr-2 text-[0.78rem] font-semibold text-ink">{speaker}</span>
                       <span className="text-sm leading-relaxed text-ink">{segment.original_text}</span>
+                      {segment.confidence != null && segment.confidence < 0.75 && (
+                        <span className="ml-2 rounded bg-amber-100 px-2 py-1 text-xs text-amber-900"
+                          title="Low average word confidence. Play this section to verify it.">Check audio</span>
+                      )}
                       {showTranslation && segment.translated_text && (
                         <span className="mt-1 block text-sm leading-relaxed text-muted">
                           <span className="mr-1.5 text-[0.68rem] uppercase tracking-wide text-faint">
@@ -361,6 +365,14 @@ export function TranscriptTab({
                         </span>
                       )}
                     </button>
+                    {segment.raw_text && segment.raw_text !== segment.original_text && (
+                      <details className="mt-1 text-xs text-muted">
+                        <summary className="cursor-pointer">
+                          {segment.correction_source === "user" ? "Edited" : segment.correction_source === "retry" ? "Re-decoded" : "AI corrected"} · Show original
+                        </summary>
+                        <p className="mt-1 whitespace-pre-wrap">{segment.raw_text}</p>
+                      </details>
+                    )}
                   </div>
                   <div className="flex shrink-0 items-center gap-0.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
                     <button

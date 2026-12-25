@@ -56,6 +56,9 @@ export type TranscriptSegment = {
   start_time: number;
   end_time: number;
   original_text: string;
+  raw_text?: string | null;
+  confidence?: number | null;
+  correction_source?: string | null;
   translated_text: string | null;
   language: string | null;
 };

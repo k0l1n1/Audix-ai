@@ -342,6 +342,16 @@ def test_proofread_endpoint_fixes_spelling_using_metadata_hints(client, auth, wa
 
     detail = client.get(f"/api/recordings/{rid}", headers=auth).json()
     assert detail["segments"][0]["original_text"] == "Kubernetes and pgvector work well."
+    seg = detail["segments"][0]
+    assert seg["raw_text"] == "Cuba-Nets and pkvector work well."
+    assert seg["correction_source"] == "proofread"
+    edit = client.patch(f"/api/segments/{seg['id']}", headers=auth,
+                        json={"original_text": "Kubernetes and pgvector work well!"})
+    assert edit.json()["correction_source"] == "user"
+    assert client.post(f"/api/recordings/{rid}/proofread", headers=auth).status_code == 200
+    current = client.get(f"/api/recordings/{rid}", headers=auth).json()["segments"][0]
+    assert current["original_text"].endswith("!")
+    assert current["raw_text"] == seg["raw_text"]
 
 
 def test_convert_to_wav_applies_preprocessing_and_falls_back(tmp_path, monkeypatch):
@@ -390,9 +400,7 @@ def test_convert_to_wav_applies_preprocessing_and_falls_back(tmp_path, monkeypat
 def test_has_voice_activity_rejects_broadband_noise_and_60hz_hum_detects_real_speech():
     import math
     import struct
-    import wave
     import numpy as np
-    from pathlib import Path
     from app.services.live import has_speech, has_voice_activity
 
     # 1. Broadband noise (RMS ~980) and 60 Hz hum (RMS ~1800) fool naive RMS `has_speech`,
@@ -409,14 +417,26 @@ def test_has_voice_activity_rejects_broadband_noise_and_60hz_hum_detects_real_sp
     assert has_voice_activity(hum_pcm) is False
     assert has_voice_activity(b"\x00\x00" * 16000) is False
 
-    # 2. Real speech (even scaled down to quiet far-field level) must pass if sample exists.
-    sample = Path(__file__).resolve().parents[1] / "data" / "uploads" / "3e8448b2-259d-4612-80b3-a02992d88a8f" / "ff422e27-9b3e-4e50-9cb8-418c2c563acb" / "original.wav"
-    if sample.exists():
-        with wave.open(str(sample), "rb") as w:
-            speech_pcm = w.readframes(16000 * 3)
-        assert has_voice_activity(speech_pcm) is True
-        quiet_pcm = ((np.frombuffer(speech_pcm, dtype="<i2").astype(np.float32) * 0.04).astype("<i2")).tobytes()
-        assert has_voice_activity(quiet_pcm) is True
+
+
+def test_speech_gate_accepts_quiet_speech():
+    import shutil
+    import subprocess
+    import numpy as np
+    from app.services.live import has_voice_activity
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("FFmpeg required for speech fixture")
+    cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+           "flite=text='The meeting starts at nine. Please bring the report.':voice=slt",
+           "-t", "3", "-ar", "16000", "-ac", "1", "-f", "s16le", "-"]
+    result = subprocess.run(cmd, capture_output=True, timeout=20)
+    if b"No such filter" in result.stderr:
+        pytest.skip("FFmpeg build lacks flite")
+    result.check_returncode()
+    assert has_voice_activity(result.stdout)
+    quiet = np.frombuffer(result.stdout, dtype="<i2").astype(np.float32) * 0.04
+    assert has_voice_activity(quiet.astype("<i2").tobytes())
 
 
 def test_decoupled_llm_and_embedding_routing(monkeypatch):

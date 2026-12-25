@@ -9,7 +9,8 @@ services:
     dockerContext: ./backend
     dockerBuildArgs:
       INSTALL_AI: "1"
-      WHISPER_MODEL: distil-large-v3
+      WHISPER_MODEL: small
+      WHISPER_LIVE_MODEL: base
     plan: standard
     healthCheckPath: /api/health
     autoDeploy: true
@@ -37,11 +38,11 @@ services:
       - key: WHISPER_PROVIDER
         value: faster_whisper
       - key: WHISPER_MODEL
-        value: distil-large-v3
+        value: small
       - key: WHISPER_LIVE_MODEL
-        value: base.en
+        value: base
       - key: WHISPER_LANGUAGE
-        value: en
+        value: ""
       # Render plans have no GPU. On a GPU host set WHISPER_MODEL=large-v3,
       # WHISPER_DEVICE=cuda and WHISPER_COMPUTE_TYPE=float16 (see docs/ACCURACY.md).
       - key: WHISPER_DEVICE

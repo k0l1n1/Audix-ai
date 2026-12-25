@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from itertools import groupby
 from typing import Protocol, Sequence
+
+from app.services.transcription.base import TranscriptSegmentData
 
 
 @dataclass(slots=True)
@@ -64,3 +67,44 @@ def assign_speakers(segments: Sequence[_SegmentLike], turns: Sequence[Diarizatio
             best_label = nearest.speaker
         labels.append(best_label)
     return labels
+
+
+def split_speaker_turns(
+    segments: list[TranscriptSegmentData], turns: Sequence[DiarizationTurn]
+) -> list[TranscriptSegmentData]:
+    """Split only when complete word timings support a change of speaker."""
+
+    if len({turn.speaker for turn in turns}) < 2:
+        return segments
+    ordered = sorted(turns, key=lambda t: t.start)
+    result = []
+    cursor = 0
+    for seg in segments:
+        words = seg.words
+        if not words or "".join(w.word for w in words).strip() != seg.text.strip():
+            result.append(seg)
+            continue
+        while cursor < len(ordered) and ordered[cursor].end <= seg.start:
+            cursor += 1
+        end = cursor
+        while end < len(ordered) and ordered[end].start < seg.end:
+            end += 1
+        nearby = ordered[cursor:end]
+        if not nearby:
+            result.append(seg)
+            continue
+        labels = assign_speakers(words, nearby)
+        if len(set(labels)) <= 1:
+            seg.speaker_label = labels[0]
+            result.append(seg)
+            continue
+        for label, group in groupby(zip(labels, words), key=lambda pair: pair[0]):
+            span = [word for _, word in group]
+            result.append(TranscriptSegmentData(
+                span[0].start,
+                span[-1].end,
+                "".join(w.word for w in span).strip(),
+                span,
+                speaker_label=label,
+            ))
+    return result

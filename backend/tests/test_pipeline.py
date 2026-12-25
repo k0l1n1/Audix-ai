@@ -195,3 +195,21 @@ def test_assign_speakers_uses_overlap_and_nearest():
     assert assign_speakers(segments, turns) == ["Speaker 1", "Speaker 2", "Speaker 2"]
     assert assign_speakers(segments, []) == ["Speaker 1", "Speaker 1", "Speaker 1"]
     assert assign_speakers([], turns) == []
+
+
+def test_word_level_pipeline_keeps_speaker_and_confidence(client, auth, wav_bytes, no_ffmpeg):
+    from app.services.transcription.base import TranscriptSegmentData, TranscriptionResult, WordData
+
+    class WordProvider(FakeTranscriber):
+        def transcribe(self, *args, **kwargs):
+            return TranscriptionResult([TranscriptSegmentData(0, 4, "Ready? Yes.", [
+                WordData(0, 2.5, "Ready?", .93), WordData(2.6, 4, " Yes.", .54)])], "en")
+
+    rid = _create_recording(client, auth, wav_bytes)
+    run_pipeline(rid, deps=_deps(transcriber=WordProvider()))
+    detail = client.get(f"/api/recordings/{rid}", headers=auth).json()
+    first, second = detail["segments"]
+    assert first["speaker_id"] != second["speaker_id"]
+    assert first["raw_text"] == "Ready?"
+    assert second["raw_text"] == "Yes."
+    assert second["confidence"] == .54

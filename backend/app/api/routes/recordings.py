@@ -56,6 +56,8 @@ from app.services.pipeline import (
     translate_recording,
 )
 from app.services.registry import get_embedder, get_llm
+from app.services.transcription.base import TranscriptionError
+from app.services.transcription.faster_whisper_provider import resolve_language
 from app.services.worker import enqueue_pipeline
 from app.storage.base import StorageError, get_storage
 
@@ -265,6 +267,11 @@ async def upload_recording(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     lang_code = _clean_language_code(language)
+    if settings.whisper_provider == "faster_whisper":
+        try:
+            resolve_language(settings.whisper_model, lang_code, settings.whisper_language)
+        except TranscriptionError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     target = (target_language or "").strip() or None
     prompt_hint = (initial_prompt or "").strip()[:1000] or None
     if folder_id:

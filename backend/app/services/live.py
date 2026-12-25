@@ -170,6 +170,7 @@ class LiveTranscriber:
         self.beam_size = max(1, beam_size)
         self.last_text = ""
         self._history_words: list[str] = []
+        self._pending: list[LiveSegment] = []
         self.buffer = bytearray()
         self.buffer_start = 0.0  # stream time (seconds) of buffer[0]
         self.committed_until = 0.0  # audio ending before this is already committed
@@ -206,7 +207,7 @@ class LiveTranscriber:
 
     def pop_flush_chunk(self) -> tuple[bytes, float, float] | None:
         """Return the remaining buffered audio (at least 0.6s) for a final pass."""
-        if len(self.buffer) < int(0.6 * self.bytes_per_second):
+        if len(self.buffer) < int(0.12 * self.bytes_per_second):
             self.buffer.clear()
             return None
         pcm = bytes(self.buffer)
@@ -254,6 +255,17 @@ class LiveTranscriber:
         if len(self._history_words) > 60:
             self._history_words = self._history_words[-60:]
 
+    def drain_pending(self, before: float = math.inf) -> list[LiveSegment]:
+        """Recover confident tail words missing from the next window, once only."""
+        pending, self._pending = self._pending, []
+        recovered = [s for s in pending if s.start >= self.committed_until and s.end <= before]
+        if not recovered:
+            return []
+        text = "".join(s.text for s in recovered).strip()
+        self.committed_until = recovered[-1].end
+        self._record_committed(text)
+        return [LiveSegment(recovered[0].start, recovered[-1].end, text)]
+
     def transcribe_chunk(
         self,
         pcm: bytes,
@@ -275,10 +287,16 @@ class LiveTranscriber:
             word_timestamps=True,
         )
 
-        if result.language and not self.detected_language:
+        # A short or empty first window can give an unreliable language guess.
+        probability = result.language_probability
+        if result.language and result.segments and not self.detected_language and (
+            probability is None or probability >= 0.70
+        ):
             self.detected_language = result.language
 
-        segments: list[LiveSegment] = []
+        first = min((stream_start + (s.words[0].start if s.words else s.start)
+                     for s in result.segments), default=math.inf)
+        segments = self.drain_pending(first)
         tail_start = stream_end - self.overlap_seconds + 0.02
 
         for seg in result.segments:
@@ -289,11 +307,20 @@ class LiveTranscriber:
                 for w in words:
                     w_start = max(0.0, stream_start + w.start)
                     w_end = min(stream_start + w.end, stream_end)
-                    if w_end <= self.committed_until + 0.04:
+                    if w_end <= self.committed_until:
                         continue
-                    if not final and self.overlap_seconds > 0 and w_end > tail_start and w_start >= tail_start - 0.15:
+                    if not final and self.overlap_seconds > 0 and w_end > tail_start and w_start >= stream_end - self.overlap_seconds:
+                        if (getattr(w, "probability", None) or 0) >= 0.75:
+                            self._pending.append(LiveSegment(w_start, w_end, w.word))
                         continue
                     kept.append((w_start, w_end, w.word))
+                if not kept:
+                    continue
+                # Compare only words whose timestamps overlap already committed audio.
+                # Never strip an adjacent repetition on the strength of text alone.
+                if kept[0][0] < self.committed_until and self.last_text:
+                    if _norm_token(kept[0][2]) == _norm_token(self.last_text.split()[-1]):
+                        kept.pop(0)
                 if not kept:
                     continue
                 text = "".join(item[2] for item in kept).strip()
@@ -301,10 +328,6 @@ class LiveTranscriber:
                     continue
                 abs_start = round(kept[0][0], 3)
                 abs_end = round(kept[-1][1], 3)
-                if abs_start < self.committed_until + 0.6:
-                    text = _strip_repeated_prefix(self._history_context(), text)
-                    if not text:
-                        continue
                 segments.append(LiveSegment(start=abs_start, end=abs_end, text=text))
                 self.committed_until = max(self.committed_until, abs_end)
                 self._record_committed(text)

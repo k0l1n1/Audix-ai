@@ -295,6 +295,9 @@ function RecordingDetailContent() {
 
   const reprocess = async () => {
     if (!rec) return;
+    if (rec.segments.length && !window.confirm(
+      "Reprocessing replaces the transcript, including edits and speaker assignments. Export a copy first if you need to keep them. Continue?"
+    )) return;
     setReprocessing(true);
     setActionError(null);
     try {

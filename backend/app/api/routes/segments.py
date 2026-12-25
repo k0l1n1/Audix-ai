@@ -76,6 +76,13 @@ def update_segment(
         and isinstance(fields["original_text"], str)
         and fields["original_text"].strip() != segment.original_text
     )
+    if text_changed:
+        if fields.get("translated_text") == segment.translated_text:
+            fields.pop("translated_text", None)
+        segment.raw_text = segment.raw_text or segment.original_text
+        segment.correction_source = "user"
+        segment.translated_text = None
+        segment.embedding = None
     for key, value in fields.items():
         if key in {"original_text", "translated_text"} and isinstance(value, str):
             value = value.strip()
@@ -120,6 +127,12 @@ def split_segment(
         .values(segment_index=TranscriptSegment.segment_index + 1)
     )
 
+    # Keep the complete pre-split source on the first half if edits changed offsets.
+    raw = segment.raw_text or text
+    segment.raw_text = left if raw == text else raw
+    segment.correction_source = "user"
+    segment.translated_text = None
+    segment.confidence = None
     segment.original_text = left
     segment.end_time = split_time
     _refresh_segment_embedding(segment)
@@ -131,6 +144,8 @@ def split_segment(
         start_time=split_time,
         end_time=max(split_time, original_end),
         original_text=right,
+        raw_text=right if raw == text else None,
+        correction_source="user",
         translated_text=None,
         language=segment.language,
     )

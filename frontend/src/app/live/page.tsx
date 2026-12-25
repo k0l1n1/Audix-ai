@@ -1,5 +1,7 @@
 "use client";
 
+import { Vocabulary } from "@/components/Vocabulary";
+
 import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, forwardRef } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -438,7 +440,7 @@ function LiveRecorder() {
       }
       let url = `${WS_URL}/api/ws/transcribe?token=${encodeURIComponent(token)}&language=${encodeURIComponent(
         langCode,
-      )}&sample_rate=16000&window_seconds=4`;
+      )}&sample_rate=16000`;
       if (promptHint.trim()) {
         url += `&initial_prompt=${encodeURIComponent(promptHint.trim().slice(0, 500))}`;
       }
@@ -486,7 +488,7 @@ function LiveRecorder() {
           void abortRecording();
           return;
         }
-        if (closeEvent.code === 1011) {
+        if (closeEvent.code === 4400 || closeEvent.code === 1011) {
           setWsStatus("closed");
           setWarning(lastWsErrorRef.current || "Live transcription is not available on the server.");
           void abortRecording();
@@ -1073,9 +1075,10 @@ function LiveRecorder() {
               value={initialPrompt}
               onChange={(e) => setInitialPrompt(e.target.value)}
               placeholder="e.g. VoxAI, Priya, Kubernetes"
-              maxLength={500}
+              maxLength={240}
               disabled={active}
             />
+            {!active && <Vocabulary value={initialPrompt} onUse={setInitialPrompt} />}
           </div>
         </div>
         <p className="mt-4 text-xs leading-relaxed text-muted">

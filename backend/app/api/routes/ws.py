@@ -13,6 +13,7 @@ from app.core.security import get_user_from_token
 from app.db.database import SessionLocal
 from app.services.live import LiveTranscriber, has_voice_activity
 from app.services.registry import get_live_transcription_provider
+from app.services.transcription.faster_whisper_provider import FasterWhisperProvider, resolve_language
 from app.services.transcription.base import TranscriptionError, build_transcription_prompt
 
 logger = logging.getLogger(__name__)
@@ -26,10 +27,11 @@ async def _process_and_send(
     final: bool,
 ) -> None:
     pcm, start, end = chunk
-    if not await asyncio.to_thread(has_voice_activity, pcm, sample_rate=live.sample_rate):
-        return
     try:
-        segments = await asyncio.to_thread(live.transcribe_chunk, pcm, start, end, final=final)
+        if await asyncio.to_thread(has_voice_activity, pcm, sample_rate=live.sample_rate):
+            segments = await asyncio.to_thread(live.transcribe_chunk, pcm, start, end, final=final)
+        else:
+            segments = live.drain_pending()
     except TranscriptionError as exc:
         await websocket.send_json({"type": "error", "message": str(exc)[:400], "recoverable": True})
         return
@@ -83,13 +85,19 @@ async def ws_transcribe(websocket: WebSocket) -> None:
         sample_rate = 16000
     sample_rate = max(8000, min(sample_rate, 48000))
     try:
-        window_seconds = float(websocket.query_params.get("window_seconds") or 4.0)
+        window_seconds = float(websocket.query_params.get("window_seconds") or settings.whisper_live_window_seconds)
     except ValueError:
-        window_seconds = 4.0
+        window_seconds = settings.whisper_live_window_seconds
     window_seconds = max(2.0, min(window_seconds, 12.0))
 
     try:
         transcriber = get_live_transcription_provider()
+        if isinstance(transcriber, FasterWhisperProvider):
+            resolve_language(transcriber.model_name, language, transcriber.default_language)
+    except TranscriptionError as exc:
+        await websocket.send_json({"type": "error", "message": str(exc), "recoverable": False})
+        await websocket.close(code=4400)
+        return
     except Exception as exc:  # noqa: BLE001
         await websocket.send_json({"type": "error", "message": f"Transcription is not available: {exc}"})
         await websocket.close(code=1011)

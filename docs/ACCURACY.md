@@ -1,28 +1,55 @@
-# VoxAI — Accuracy and speed (English)
+# Transcription accuracy and evaluation
 
-VoxAI uses local faster-whisper models for English. Accuracy is measured with **word error rate (WER)**:
-the percentage of words that differ from a reference transcript after lowercasing and removing punctuation.
+## Upgrade existing installations
 
-## Models and roles
+Apply outstanding Supabase migrations through `0004_transcript_quality.sql` before updating the API.
+SQLite adds columns at startup. Reinstall backend dependencies, rebuild the container and update any
+environment variables that override the new defaults.
 
-| Role | Default model | Why |
-|---|---|---|
-| Uploaded files | `distil-large-v3` | Most accurate English model that fits 8 GB RAM (~1.5 GB disk, ~1 GB RAM at int8); English-only distilled large-v3; beam search (5), context carried across segments, VAD split at 500 ms pauses |
-| Live microphone windows | `base.en` | Fast enough for 4 s windows with 0.7 s overlap on CPU; greedy decoding (beam 1), no previous-text context |
+```dotenv
+WHISPER_MODEL=small
+WHISPER_LIVE_MODEL=base
+WHISPER_LANGUAGE=
+WHISPER_LIVE_WINDOW_SECONDS=4
+```
 
-English-only checkpoints (`.en`, `distil-*`) always run as English, even if the client asks for
-auto-detect. `WHISPER_LANGUAGE` defaults to `en`.
+Both models support multiple languages. A blank language enables detection when the client selects
+Auto. Choose the known language for short clips. Live recognition waits for a nonempty window with a
+language probability of at least 0.70 when that score is available. It then holds that language for
+the session. This can miss language switches within a conversation. English-only models such as
+`small.en` reject explicit non-English requests. The language setting cannot make them multilingual.
 
-You can change both models with `WHISPER_MODEL` and `WHISPER_LIVE_MODEL`. `large-v3` is slightly
-more accurate than `distil-large-v3`, but it has 1.55B parameters and needs a CUDA GPU to run at
-useful speed. See [Switching to large-v3 on a GPU host](#switching-to-large-v3-on-a-gpu-host).
-Lighter CPU options: `small.en` and `base.en`.
+## Reviewing a transcript
+
+- Play segments marked **Check audio**. The local model's average word probability fell below 0.75.
+  This heuristic is uncalibrated. Even a high score can contain mistakes.
+- **Show original** displays the first recognition result when the text changes. Older rows have
+  no historical source, so their current text becomes the baseline on first edit. The API keeps
+  `original_text` as the working text for compatibility. Proofreading skips manual edits and rejects
+  many changes involving numbers or English negations. Always check names, amounts and deadlines.
+- A split after editing keeps the full original on the first half because offsets may have changed.
+  Reprocessing replaces segments and speaker assignments. Export any edits you need to keep.
+- Word-level speaker splits require timed words plus diarization turns. Without a configured pyannote
+  model and authorized token, recordings use one speaker. Simultaneous speech can still be misassigned.
+- Use **Save on this browser** for a reusable, account-specific list of up to 240 characters.
+  The list stays in browser storage until forgotten or cleared. Avoid private terms on shared devices.
+  `WHISPER_VOCABULARY` is a server-wide comma-separated list. Use only public terms there.
+  Per-recording hints take precedence. Hints may be sent to configured transcription and proofreading services.
+
+## Optional experiments
+
+Change one variable per run. Keep a held-out set of recordings for final evaluation.
+
+| Setting | Behavior |
+|---|---|
+| `WHISPER_RETRY_UNCERTAIN=true` | Retry up to four local spans of 1–15 seconds and at least three words with mean probability below 0.70. Beam 8, no preceding context. Accept only one similar segment with the same word count, protected values and a mean improvement of at least 0.10. |
+| `AUDIO_ADAPTIVE=true` | Probe the first 30 seconds. Skip dynamic leveling at mean volume ≥ −24 dBFS when preprocessing is enabled. Check recordings with loud introductions and quiet speakers. |
+| `WHISPER_LIVE_WINDOW_SECONDS=8` | Process fewer windows on slow CPUs. The first live update takes longer. Valid range 2–12 seconds. Explicit WebSocket overrides still work. |
 
 ## Switching to large-v3 on a GPU host
 
-`large-v3` is the most accurate Whisper model available. It is slightly more accurate for English
-than `distil-large-v3`, and it needs a CUDA GPU. This is a configuration change only: no code
-change is needed.
+Evaluate `large-v3` on a GPU if your audio includes difficult accents, multiple languages or
+background noise. Compare it on the same clips before committing to the extra memory and compute.
 
 ### 1. Check the GPU and CUDA libraries
 
@@ -50,13 +77,13 @@ In `.env` (or in your host environment):
 
 ```dotenv
 WHISPER_MODEL=large-v3
-WHISPER_LIVE_MODEL=small.en
+WHISPER_LIVE_MODEL=small
 WHISPER_DEVICE=cuda
 WHISPER_COMPUTE_TYPE=float16
 ```
 
 - `WHISPER_MODEL=large-v3` is the upload model.
-- `WHISPER_LIVE_MODEL` stays smaller: use `small.en`, or keep `base.en`. Both models use the same
+- `WHISPER_LIVE_MODEL` stays smaller: use `small`, or keep `base`. Both models use the same
 device. Do not set both roles to `large-v3` unless you have free VRAM: each role loads its own
 copy of the weights (about 3 GB each at `float16`).
 - `WHISPER_DEVICE=cuda` forces the GPU. `auto` also picks CUDA when the check above passes.
@@ -69,7 +96,7 @@ copy of the weights (about 3 GB each at `float16`).
 
 These values are expected values, not measurements on this CPU-only laptop.
 
-| Resource | `distil-large-v3` (default) | `large-v3` |
+| Resource | `distil-large-v3` (previous default) | `large-v3` |
 |---|---|---|
 | Parameters | ~756M | ~1.55B |
 | Model download | ~1.5 GB | ~3.1 GB |
@@ -100,7 +127,10 @@ If the backend reports a CUDA or cuDNN error, the CUDA libraries are missing or 
 path. To return to the CPU setup, set `WHISPER_MODEL=distil-large-v3`, `WHISPER_DEVICE=cpu` and
 `WHISPER_COMPUTE_TYPE=int8`.
 
-## Measured results
+## Historical English results
+
+These measurements used earlier models, scoring and preprocessing. Rerun the same recordings with
+the current evaluator before comparing configurations.
 
 Test set: 1 public-domain speech clip (JFK) + 5 text-to-speech clips, each also mixed with background
 noise. The set is small, so treat the numbers as direction, not a guarantee.
@@ -110,7 +140,7 @@ noise. The set is small, so treat the numbers as direction, not a guarantee.
 | `base` (multilingual) | ~0% WER | 10.8% WER |
 | `small.en` | ~0% WER | **6.9% WER** |
 
-Second check with the new default (3 English TTS clips, each also mixed with pink noise: 6 files,
+Second check with the earlier English default (3 English TTS clips, each also mixed with pink noise: 6 files,
 152 words, beam 5, `int8`, CPU):
 
 | Model | WER | RTF (CPU) |
@@ -147,39 +177,35 @@ The 73 s real live recording also shows the accuracy gain in words, not only WER
 model wrote "box AI" and "the sentence"; `small.en` wrote "VoxAI" and "this sentence".
 
 Live transcription has one known trade-off: a word can be lost at a window boundary when it falls
-mostly inside the overlap. The saved recording is processed again with `distil-large-v3` when you stop.
+mostly inside the overlap. The saved recording is processed again with the upload model when you stop.
 
 ## Running the benchmark yourself
 
-Put audio clips and one reference transcript per clip in a folder:
-
-```
-my_clips/
-  meeting_1.wav
-  meeting_1.txt   # the correct text of meeting_1.wav
-  call_noisy.mp3
-  call_noisy.txt
-```
-
-Run from `backend/`:
+Use a folder containing one audio file and matching UTF-8 reference per clip, for example
+`meeting.wav` and `meeting.txt`. Use an empty file only for verified silence. A missing reference
+skips the clip. Keep private audio and reports outside the repository.
 
 ```bash
-python scripts/eval_wer.py --data-dir ../my_clips --models distil-large-v3,small.en --mode both --normalize-numbers --show-cer
-# or score the model configured in .env:
-python scripts/eval_wer.py --data-dir ../my_clips --models settings
+cd backend
+python scripts/eval_wer.py --data-dir /path/to/clips --models settings --mode both --show-cer --report /tmp/metrics.json
+WHISPER_LIVE_WINDOW_SECONDS=8 python scripts/eval_wer.py --data-dir /path/to/clips --mode live
 ```
 
-Key flags: `--mode {upload,live,both}` (benchmark full-file upload vs chunked live sliding windows),
-`--prompt "..."` (test vocabulary hints), `--normalize-numbers` (`12%` ↔ `12 percent`), and
-`--show-cer` (character error rate alongside WER and RTF).
+The report includes filenames and per-clip metrics without transcript contents. WER counts substitutions,
+deletions and insertions divided by reference words. CER uses normalized characters. With no reference
+words the score is the number of insertions, following jiwer 4. Silence insertions are also reported
+separately. Unicode letters and combining marks are retained. Use CER for scripts without spaces.
+`--normalize-numbers` handles English number words and percentages. Also run strict scoring to catch
+changes to numeric formatting. RTF divides inference time by audio duration. Below 1 means decoding
+kept up on average. Model initialization can affect the first clip. This excludes network time,
+speaker analysis and downstream LLM work.
 
-The script prints WER per file (with substitutions, deletions and insertions) and the total per model.
-Add difficult audio to the folder: accents, fast speech, background noise, multiple speakers. Keep
-the folder with the results whenever you change a model or decoding setting.
+Upload mode uses the production audio filter and optional retry. Live mode converts to PCM without
+upload filtering and runs overlapping windows. Use `--prompt` for domain vocabulary. The benchmark
+does not infer titles, speaker names or folders. Score the final app transcript separately when using
+diarization and proofreading.
 
-## Improving accuracy next
-
-1. Grow the test set to at least 30–60 minutes of your real conversations.
-2. If you have a GPU, switch to `large-v3` (see [above](#switching-to-large-v3-on-a-gpu-host)) and score it with the same script.
-3. Use a hosted speech API (`WHISPER_PROVIDER=openai`) if you want stronger accuracy without GPU cost.
-4. For live use, compare `WHISPER_LIVE_MODEL=small.en` on a GPU machine; on CPU it does not keep up.
+For release decisions, reserve at least an hour of consented recordings covering the target languages,
+accents, interruptions, code switching, background noise and silence. Keep speakers disjoint across
+tuning and test sets. Report WER and CER by language, exact matches on critical terms and numbers,
+false speech on silence, speaker attribution errors and live latency on the deployment hardware.

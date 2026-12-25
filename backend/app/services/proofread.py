@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
+from app.services.quality import safe_change
 from app.services.llm.base import LLMError, LLMProvider, extract_json
 
 logger = logging.getLogger(__name__)
@@ -38,12 +39,15 @@ def _proofread_batch(
     for item in items:
         if isinstance(item, dict) and "i" in item and "text" in item:
             try:
-                val = str(item["text"]).strip()
+                if not isinstance(item["text"], str):
+                    continue
+                val = item["text"].strip()
                 if val:
                     mapping[int(item["i"])] = val
             except (ValueError, TypeError):
                 continue
-    return [mapping.get(idx) or original for idx, original in enumerate(batch)]
+    return [mapping[i] if i in mapping and safe_change(original, mapping[i]) else original
+            for i, original in enumerate(batch)]
 
 
 def proofread_texts(

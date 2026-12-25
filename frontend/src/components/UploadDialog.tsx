@@ -1,5 +1,7 @@
 "use client";
 
+import { Vocabulary } from "@/components/Vocabulary";
+
 import { useCallback, useRef, useState } from "react";
 import { FileAudio, Loader2, UploadCloud } from "lucide-react";
 import { ApiError, api } from "@/lib/api";
@@ -212,8 +214,9 @@ export function UploadDialog({
             value={initialPrompt}
             onChange={(e) => setInitialPrompt(e.target.value)}
             placeholder="e.g. VoxAI, Priya, Kubernetes, Q4 OKRs"
-            maxLength={1000}
+            maxLength={240}
           />
+          <Vocabulary value={initialPrompt} onUse={setInitialPrompt} />
         </div>
 
         <p className="text-xs leading-relaxed text-muted">

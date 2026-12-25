@@ -8,6 +8,8 @@ import wave
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
+from app.core.config import settings
+
 _GENERIC_TITLES = {
     "untitled",
     "untitled recording",
@@ -53,7 +55,8 @@ def build_transcription_prompt(
         hints.append(cleaned)
 
     if explicit_prompt and explicit_prompt.strip():
-        _add(explicit_prompt.strip())
+        for term in explicit_prompt.split(","):
+            _add(term)
 
     for sp in speaker_names or []:
         if sp and sp.strip() and not sp.strip().lower().startswith("speaker "):
@@ -83,6 +86,8 @@ def build_transcription_prompt(
             if useful:
                 _add(", ".join(useful))
 
+    for term in settings.whisper_vocabulary.split(","):
+        _add(term)
     if not hints:
         return None
     joined = ", ".join(hints)
@@ -96,6 +101,7 @@ class WordData:
     start: float
     end: float
     word: str
+    probability: float | None = None
 
 
 @dataclass(slots=True)
@@ -104,6 +110,13 @@ class TranscriptSegmentData:
     end: float
     text: str
     words: list[WordData] = field(default_factory=list)
+    first_pass: str | None = None
+    speaker_label: str | None = None
+
+    @property
+    def confidence(self) -> float | None:
+        probs = [w.probability for w in self.words if w.probability is not None]
+        return sum(probs) / len(probs) if probs else None
 
 
 @dataclass(slots=True)
@@ -112,6 +125,7 @@ class TranscriptionResult:
     language: str | None = None
     duration: float = 0.0
     provider: str = "unknown"
+    language_probability: float | None = None
 
 
 class TranscriptionError(RuntimeError):

@@ -58,7 +58,9 @@ Audix-ai/
 │   └── DEPLOYMENT.md
 ├── supabase/migrations/
 │   ├── 0001_init.sql            # tables, indexes, pgvector, match function
-│   └── 0002_rls_and_storage.sql # RLS policies + private bucket policies
+│   ├── 0002_rls_and_storage.sql # RLS policies + private bucket policies
+│   ├── 0003_performance_indexes.sql
+│   └── 0004_transcript_quality.sql
 ├── backend/
 │   ├── requirements.txt         # core API (FastAPI, SQLAlchemy, reportlab, docx…)
 │   ├── requirements-ai.txt      # faster-whisper, sentence-transformers, pyannote
@@ -114,7 +116,7 @@ Upload / live stop
   4. Speaker diarization (pyannote.audio)
        • turns mapped to "Speaker 1..N" ordered by first appearance
        • failure → single-speaker fallback + warning kept on the recording
-       • segments assigned by maximum time overlap (nearest turn otherwise)
+       • split timed words by speaker changes, falling back to segment overlap
   5. Persist speakers + transcript_segments (original text + timestamps)
   6. Embeddings per segment (OpenAI or sentence-transformers); failures degrade to
      keyword retrieval instead of failing the recording
@@ -145,11 +147,11 @@ Whisper is not a streaming model, so VoxAI implements incremental chunked transc
 2. An `AudioWorklet` (`public/pcm-worklet.js`) collects Float32 samples in 2048-sample batches.
 3. Main thread downsamples to 16 kHz mono and converts to Int16 PCM, then sends binary frames over
    the WebSocket `/api/ws/transcribe?token=…&language=…&sample_rate=16000&window_seconds=4`.
-4. `LiveTranscriber` buffers PCM. Every `window_seconds - overlap_seconds` (default 3.3 s) it pops a
-   window of `window_seconds` (default 4 s) with `overlap_seconds = 0.7`.
-5. A simple RMS voice-activity gate skips silent windows.
-6. `asyncio.to_thread` runs Whisper on the window (PCM wrapped as a temporary WAV). The detected
-   language is locked after the first successful window.
+4. `LiveTranscriber` buffers PCM. Every `window_seconds - overlap_seconds` (default 2.8 s) it pops a
+   window of `window_seconds` (default 4 s) with `overlap_seconds = 1.2`.
+5. An energy gate followed by Silero VAD when available skips silent windows.
+6. `asyncio.to_thread` runs Whisper on the window (in-memory PCM for local Whisper). The detected
+   language is locked on a confident nonempty window.
 7. Timestamps are shifted by the window start (`stream_start + segment.start`). Segments that end
    inside already-committed audio (`committed_until`) are dropped, so overlap segments are not
    duplicated.

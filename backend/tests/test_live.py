@@ -136,7 +136,8 @@ def test_english_only_models_force_english_language():
     assert is_english_only_model("small.en") is True
     assert is_english_only_model("distil-large-v3") is True
     assert is_english_only_model("large-v3") is False
-    assert resolve_language("distil-small.en", "hi", "en") == "en"
+    with pytest.raises(RuntimeError, match="English only"):
+        resolve_language("distil-small.en", "hi", "en")
     assert resolve_language("distil-small.en", None, None) == "en"
     assert resolve_language("large-v3", "hi", "en") == "hi"
     assert resolve_language("large-v3", None, "en") == "en"
@@ -161,8 +162,9 @@ def test_provider_applies_english_and_decode_settings():
     provider = FasterWhisperProvider(model_name="small.en")
     provider._model = model
 
-    # English-only model ignores a different requested language.
-    assert provider.transcribe("audio.wav", language="hi").language == "en"
+    with pytest.raises(RuntimeError, match="English only"):
+        provider.transcribe("audio.wav", language="hi")
+    assert provider.transcribe("audio.wav", language="en").language == "en"
     call = model.calls[-1]
     assert call["language"] == "en"
     assert call["task"] == "transcribe"
@@ -296,7 +298,7 @@ def test_live_transcriber_word_timestamps_and_rolling_prompt():
                             WordData(0.1, 0.7, "Latency"),
                             WordData(0.7, 1.3, " dropped"),
                             WordData(1.3, 1.6, " to"),
-                            WordData(1.6, 2.3, " eighty"),
+                            WordData(1.6, 3.0, " eighty"),
                             WordData(2.9, 3.8, " milliseconds"),  # inside trailing 1.2s overlap (>=2.8s)
                         ],
                     )
@@ -325,7 +327,7 @@ def test_live_transcriber_word_timestamps_and_rolling_prompt():
     first = live.transcribe_chunk(_pcm(4.0), 0.0, 4.0, final=False)
     assert len(first) == 1
     assert first[0].text == "Latency dropped to eighty"
-    assert first[0].end == pytest.approx(2.3)
+    assert first[0].end == pytest.approx(3.0)
 
     # Window 2 starts at 2.8s: '80' (2.8..3.2) overlaps or matches 'eighty', and 'milliseconds after streaming' is cleanly kept.
     second = live.transcribe_chunk(_pcm(4.0), 2.8, 6.8, final=True)

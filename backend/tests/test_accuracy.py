@@ -29,7 +29,7 @@ def test_word_error_rate_counts_substitution_deletion_and_insertion():
 
 def test_word_error_rate_handles_empty_hypothesis_and_empty_reference():
     assert word_error_rate("one two three", "") == 1.0
-    assert word_error_rate("", "anything") == 0.0
+    assert word_error_rate("", "anything") == 1.0
 
 
 def test_normalize_numbers_and_char_error_rate():

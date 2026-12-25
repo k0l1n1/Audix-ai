@@ -21,16 +21,18 @@ def is_english_only_model(model_name: str) -> bool:
 
 def _clean_language(value: str | None) -> str:
     cleaned = (value or "").strip().lower()
-    return "" if cleaned == "auto" else cleaned
+    return "" if cleaned == "auto" else cleaned.split("-", 1)[0]
 
 
 def resolve_language(model_name: str, requested: str | None, default_language: str | None) -> str | None:
     """Pick the language passed to Whisper.
 
-    English-only models always run as English. Other models use the caller's choice,
+    Reject incompatible requests before loading the model. Other models use the caller's choice,
     then the configured default, then auto-detection (None).
     """
     if is_english_only_model(model_name):
+        if _clean_language(requested) not in ("", "en"):
+            raise TranscriptionError(f"{model_name} supports English only. Choose a multilingual model for {requested}.")
         return "en"
     return _clean_language(requested) or _clean_language(default_language) or None
 
@@ -77,11 +79,11 @@ class FasterWhisperProvider(TranscriptionProvider):
 
     def __init__(
         self,
-        model_name: str = "distil-large-v3",
+        model_name: str = "small",
         device: str = "auto",
         compute_type: str = "int8",
         *,
-        default_language: str | None = "en",
+        default_language: str | None = None,
         beam_size: int = 5,
         condition_on_previous_text: bool = True,
         cpu_threads: int = 0,
@@ -130,8 +132,8 @@ class FasterWhisperProvider(TranscriptionProvider):
         condition_on_previous_text: bool | None = None,
         word_timestamps: bool = False,
     ) -> TranscriptionResult:
-        model = self._load()
         resolved_language = resolve_language(self.model_name, language, self.default_language)
+        model = self._load()
         effective_beam = max(1, beam_size if beam_size is not None else self.beam_size)
         if condition_on_previous_text is None:
             use_previous = self.condition_on_previous_text
@@ -170,6 +172,7 @@ class FasterWhisperProvider(TranscriptionProvider):
                                         start=float(w.start),
                                         end=float(w.end),
                                         word=w_text,
+                                        probability=getattr(w, "probability", None),
                                     )
                                 )
                     segments.append(
@@ -180,6 +183,7 @@ class FasterWhisperProvider(TranscriptionProvider):
             return TranscriptionResult(
                 segments=segments,
                 language=detected,
+                language_probability=getattr(info, "language_probability", None),
                 duration=round(duration, 3),
                 provider=self.name,
             )
@@ -200,6 +204,7 @@ class FasterWhisperProvider(TranscriptionProvider):
     ) -> TranscriptionResult:
         return self._run_model(
             audio_path,
+            word_timestamps=True,
             language=language,
             initial_prompt=initial_prompt,
             translate_to_english=translate_to_english,

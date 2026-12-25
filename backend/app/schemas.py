@@ -91,6 +91,9 @@ class TranscriptSegmentOut(BaseModel):
     start_time: float
     end_time: float
     original_text: str
+    raw_text: str | None = None
+    confidence: float | None = None
+    correction_source: str | None = None
     translated_text: str | None
     language: str | None
 

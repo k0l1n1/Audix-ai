@@ -11,6 +11,7 @@ Run from the backend folder:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import tempfile
 import time
@@ -39,6 +40,7 @@ def _find_pairs(data_dir: Path, limit: int | None) -> list[tuple[Path, str]]:
 
 
 def _run_live(provider, wav_path: Path, *, language: str | None, prompt: str | None, beam: int) -> tuple[str, float, float]:
+    from app.core.config import settings
     from app.services.live import LiveTranscriber, has_voice_activity
 
     with wave.open(str(wav_path), "rb") as w:
@@ -50,8 +52,8 @@ def _run_live(provider, wav_path: Path, *, language: str | None, prompt: str | N
         provider,
         language=language,
         sample_rate=rate,
-        window_seconds=4.0,
-        overlap_seconds=1.2,
+        window_seconds=settings.whisper_live_window_seconds,
+        overlap_seconds=round(min(1.2, settings.whisper_live_window_seconds * 0.3), 2),
         initial_prompt=prompt,
         beam_size=beam,
     )
@@ -62,7 +64,10 @@ def _run_live(provider, wav_path: Path, *, language: str | None, prompt: str | N
         live.feed(pcm[off : off + frame_bytes])
         while live.has_chunk():
             chunk = live.pop_chunk()
-            if chunk and has_voice_activity(chunk[0], sample_rate=rate):
+            if chunk:
+                if not has_voice_activity(chunk[0], sample_rate=rate):
+                    segs.extend(live.drain_pending())
+                    continue
                 t0 = time.perf_counter()
                 segs.extend(live.transcribe_chunk(*chunk, final=False))
                 infer_s += time.perf_counter() - t0
@@ -71,13 +76,16 @@ def _run_live(provider, wav_path: Path, *, language: str | None, prompt: str | N
         t0 = time.perf_counter()
         segs.extend(live.transcribe_chunk(*flush, final=True))
         infer_s += time.perf_counter() - t0
+    segs.extend(live.drain_pending())
     return " ".join(s.text for s in segs), duration, infer_s
 
 
 def main(argv: list[str]) -> int:
     from app.core.config import settings
-    from app.services.accuracy import char_error_rate, score
+    from app.services.accuracy import char_error_rate, score, normalize_words
+    from app.services.transcription.base import build_transcription_prompt
     from app.services.audio import convert_to_wav, probe_duration
+    from app.services.quality import retry_uncertain
     from app.services.transcription.faster_whisper_provider import FasterWhisperProvider
 
     parser = argparse.ArgumentParser(description="Word/character error rate and RTF benchmark for faster-whisper models.")
@@ -90,8 +98,10 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--prompt", default=None, help="Optional initial_prompt vocabulary hint")
     parser.add_argument("--normalize-numbers", action="store_true", help="Treat '12%'/'twelve percent' and '80'/'eighty' as equivalent")
     parser.add_argument("--show-cer", action="store_true", help="Print character error rate (CER) alongside WER")
+    parser.add_argument("--report", type=Path, help="Write per-clip metrics without transcript text to JSON")
     parser.add_argument("--limit", type=int, default=None, help="Use only the first N pairs")
     args = parser.parse_args(argv)
+    args.prompt = build_transcription_prompt(explicit_prompt=args.prompt)
 
     data_dir = Path(args.data_dir)
     if not data_dir.is_dir():
@@ -114,17 +124,21 @@ def main(argv: list[str]) -> int:
 
     modes = ["upload", "live"] if args.mode == "both" else [args.mode]
     print(
-        f"Clips: {len(pairs)} | models: {', '.join(names)} | modes: {', '.join(modes)} | "
-        f"beam: {args.beam_size} | normalize_numbers: {args.normalize_numbers}"
+        f"Clips: {len(pairs)} | models: {requested} | modes: {', '.join(modes)} | "
+        f"normalize_numbers: {args.normalize_numbers}"
     )
 
+    report = []
     summary: list[tuple[str, str, float, float, int, int, float]] = []
     for mode in modes:
+        if requested == "settings":
+            names = [(settings.whisper_live_model or settings.whisper_model) if mode == "live" else settings.whisper_model]
         for name in names:
             beam = settings.whisper_live_beam_size if mode == "live" else args.beam_size
             provider = FasterWhisperProvider(
                 model_name=name,
                 device=args.device,
+                cpu_threads=settings.whisper_cpu_threads,
                 compute_type=args.compute_type,
                 default_language=settings.whisper_language or None,
                 beam_size=beam,
@@ -135,11 +149,11 @@ def main(argv: list[str]) -> int:
             total_words = 0
             total_dur = 0.0
             total_infer = 0.0
-            cer_sum = 0.0
+            char_errors = char_count = silent_insertions = 0
             with tempfile.TemporaryDirectory(prefix="voxai_eval_") as tmp:
                 for audio, reference in pairs:
+                    wav = convert_to_wav(audio, Path(tmp) / f"{audio.stem}.wav", preprocess=mode == "upload")
                     if mode == "live":
-                        wav = convert_to_wav(audio, Path(tmp) / f"{audio.stem}.wav")
                         hypothesis, dur, dt = _run_live(
                             provider,
                             wav,
@@ -148,13 +162,15 @@ def main(argv: list[str]) -> int:
                             beam=beam,
                         )
                     else:
-                        dur = probe_duration(audio)
+                        dur = probe_duration(wav)
                         t0 = time.perf_counter()
                         result = provider.transcribe(
-                            str(audio),
+                            str(wav),
                             language=settings.whisper_language or None,
                             initial_prompt=args.prompt,
                         )
+                        if settings.whisper_retry_uncertain:
+                            retry_uncertain(provider, wav, result.segments, result.language, args.prompt)
                         dt = time.perf_counter() - t0
                         dur = dur or result.duration
                         hypothesis = " ".join(seg.text.strip() for seg in result.segments)
@@ -165,15 +181,24 @@ def main(argv: list[str]) -> int:
                     total_words += scored.reference_words
                     total_dur += dur
                     total_infer += dt
-                    cer_sum += c_err
+                    chars = len(" ".join(normalize_words(reference, normalize_numbers=args.normalize_numbers)))
+                    char_errors += round(c_err * max(chars, 1))
+                    char_count += chars
+                    if not scored.reference_words:
+                        silent_insertions += scored.insertions
                     rtf = dt / dur if dur else 0.0
+                    report.append(dict(clip=audio.name, mode=mode, model=name, beam=beam, duration=dur,
+                                       wer=scored.wer, cer=c_err, rtf=rtf, insertions=scored.insertions,
+                                       substitutions=scored.substitutions, deletions=scored.deletions,
+                                       reference_words=scored.reference_words))
                     cer_part = f" CER {c_err * 100:4.1f}%" if args.show_cer else ""
                     print(
                         f"  {audio.name}: WER {scored.wer * 100:5.1f}%{cer_part} "
                         f"(sub {scored.substitutions}, del {scored.deletions}, ins {scored.insertions}) | RTF {rtf:.3f}"
                     )
-            corpus_wer = total_errors / total_words if total_words else 0.0
-            avg_cer = cer_sum / len(pairs) if pairs else 0.0
+            corpus_wer = total_errors / max(total_words, 1)
+            avg_cer = char_errors / max(char_count, 1)
+            print(f"  Words hallucinated on silence: {silent_insertions}")
             total_rtf = total_infer / total_dur if total_dur else 0.0
             print(
                 f"  TOTAL: WER {corpus_wer * 100:.1f}% over {total_words} words | "
@@ -187,6 +212,8 @@ def main(argv: list[str]) -> int:
             f"  {name:16s} [{mode:6s}] {corpus_wer * 100:5.1f}% WER ({errors}/{words}) | "
             f"CER {avg_cer * 100:4.1f}% | RTF {rtf:.3f}"
         )
+    if args.report:
+        args.report.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return 0
 
 

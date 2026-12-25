@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -63,19 +64,30 @@ def probe_duration(path: str | Path) -> float:
 SPEECH_PREPROCESS_FILTER = "highpass=f=80,dynaudnorm=f=200:g=15:m=10:p=0.9"
 
 
-def build_preprocess_filter() -> str | None:
+def _well_leveled(src: str | Path) -> bool:
+    """Avoid boosting already loud recordings. Limit the probe to 30 seconds."""
+    try:
+        probe = _run([settings.ffmpeg_bin, "-nostdin", "-i", str(src), "-t", "30",
+                      "-vn", "-af", "volumedetect", "-f", "null", "-"], timeout=45)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    level = re.search(r"mean_volume: (-?[0-9.]+) dB", probe.stderr)
+    return bool(probe.returncode == 0 and level and float(level.group(1)) >= -24)
+
+
+def build_preprocess_filter(*, level: bool = True) -> str | None:
     """Assemble the active ffmpeg audio filter chain from settings."""
     parts: list[str] = []
     if settings.audio_preprocess:
         parts.append("highpass=f=80")
     if settings.audio_denoise:
         parts.append("afftdn=nf=-25")
-    if settings.audio_preprocess:
+    if settings.audio_preprocess and level:
         parts.append("dynaudnorm=f=200:g=15:m=10:p=0.9")
     return ",".join(parts) if parts else None
 
 
-def convert_to_wav(src: str | Path, dst: str | Path, sample_rate: int = 16000) -> Path:
+def convert_to_wav(src: str | Path, dst: str | Path, sample_rate: int = 16000, *, preprocess: bool = True) -> Path:
     """Convert any input to mono 16 kHz PCM WAV with speech-safe rumble filtering & dynamic leveling."""
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -93,7 +105,8 @@ def convert_to_wav(src: str | Path, dst: str | Path, sample_rate: int = 16000) -
         "-ar",
         str(sample_rate),
     ]
-    filter_chain = build_preprocess_filter()
+    skip_leveling = preprocess and settings.audio_preprocess and settings.audio_adaptive and _well_leveled(src)
+    filter_chain = build_preprocess_filter(level=not skip_leveling) if preprocess else None
     if filter_chain:
         result = _run([*base_cmd, "-af", filter_chain, "-c:a", "pcm_s16le", str(dst)])
         if result.returncode == 0 and dst.exists():

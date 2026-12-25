@@ -89,6 +89,11 @@ def _ensure_sqlite_columns() -> None:
         return
     existing = {col["name"] for col in inspector.get_columns("recordings")}
     with engine.begin() as conn:
+        if "transcript_segments" in inspector.get_table_names():
+            columns = {col["name"] for col in inspector.get_columns("transcript_segments")}
+            for name, kind in (("raw_text", "TEXT"), ("confidence", "FLOAT"), ("correction_source", "VARCHAR(16)")):
+                if name not in columns:
+                    conn.execute(text(f"ALTER TABLE transcript_segments ADD COLUMN {name} {kind}"))
         if "word_count" not in existing:
             conn.execute(text("ALTER TABLE recordings ADD COLUMN word_count INTEGER"))
         if "initial_prompt" not in existing:

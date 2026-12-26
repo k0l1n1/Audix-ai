@@ -30,6 +30,7 @@ from app.services.quality import retry_uncertain
 from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
 from app.services.formatting import build_transcript_lines, format_timestamp, same_language
 from app.services.analysis import MeetingAnalysis, analyze_transcript
+from app.services.summary_checks import UnsupportedClaim, check_summary
 from app.services.keyless import OllamaSummary, ranked_excerpts
 from app.services.llm.base import LLMError, LLMProvider
 from app.services.registry import get_providers
@@ -128,9 +129,12 @@ def summarize(llm, segments, speakers, *, template="general"):
                         remaining -= size
                 text = "\n".join(rows[i][1] for i in sorted(lines))
             result = analyze_transcript(OllamaSummary(), text, template=template)
+            check_summary(result, text)
             if reduced:
                 result.short_summary = "From selected excerpts — " + result.short_summary
             return result, False, None
+    except UnsupportedClaim:
+        warning = "The generated summary contained an unsupported detail. Showing transcript highlights."
     except LLMError:
         logger.warning("Summary model unavailable or invalid. Using local transcript excerpts.")
         warning = "AI analysis failed. Showing local transcript excerpts instead."

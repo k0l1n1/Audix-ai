@@ -196,6 +196,21 @@ All settings live in environment variables (see [`.env.example`](.env.example)).
 
 Secrets are never hard-coded and `.env` files are git-ignored.
 
+### Start the accuracy profile
+
+With the backend and AI requirements installed, stop the old backend and run the following
+from the project root on Windows.
+
+```powershell
+py backend/scripts/start_accuracy.py
+```
+
+This process uses multilingual Turbo int8 for uploads, eight-second live windows with
+multilingual base, local Qwen3 8B summaries and keyword search. It disables general LLM
+calls, translation, proofreading and embeddings for this session. It keeps existing storage
+and authentication settings. Run with `--check` to inspect settings without downloading models.
+See [measurements and limitations](docs/RETEST.md) before using it on a slow CPU.
+
 ### Measuring accuracy
 
 Speech accuracy is measured, not guessed. `backend/scripts/eval_wer.py` scores any folder of audio

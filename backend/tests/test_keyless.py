@@ -69,3 +69,32 @@ def test_long_local_input_is_bounded_and_labelled(monkeypatch):
     monkeypatch.setattr("app.services.keyless.OllamaSummary.complete", complete)
     result, excerpts, _ = summarize(None, segments(*(f"Meeting note number {i}" for i in range(800))), {})
     assert not excerpts and result.short_summary.startswith("From selected excerpts")
+
+
+@pytest.mark.parametrize("text,claim", [
+    ("We discussed the project budget and decided to launch next Friday.",
+     "The decision reflects final approval of the budget and alignment on the timeline."),
+    ("Budget approval is pending.", "The budget was approved."),
+    ("We approved the logo but the budget was not approved.", "Funding was approved."),
+    ("We budgeted $500.", "We budgeted $5000."),
+    ("We budgeted $500.", "We budgeted €500."),
+    ("The review starts now.", "There are 00:00 minutes left."),
+])
+def test_reject_unsupported_local_claims(text, claim, monkeypatch):
+    monkeypatch.setattr(settings, "summary_mode", "ollama")
+    monkeypatch.setattr("app.services.keyless.OllamaSummary.complete",
+                        lambda self, **kw: json.dumps({"short_summary": "Meeting notes", "decisions": [claim]}))
+    result, highlights, warning = summarize(None, segments(text), {})
+    assert highlights and "unsupported" in warning
+    assert text in result.short_summary and not result.decisions
+
+
+def test_confirmed_budget_and_unknown_owner():
+    from app.services.analysis import MeetingAnalysis
+    from app.services.summary_checks import check_summary, UnsupportedClaim
+    raw = "[00:04] Maya: We approved the budget of $500."
+    report = MeetingAnalysis(short_summary="The $500 budget was approved.")
+    check_summary(report, raw)
+    report = MeetingAnalysis(action_items=[{"title": "Follow up", "assigned_to": "Ravi"}])
+    with pytest.raises(UnsupportedClaim):
+        check_summary(report, raw)

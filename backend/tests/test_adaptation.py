@@ -177,3 +177,19 @@ def test_interrupted_eval_preserves_finished_clips(tmp_path, monkeypatch):
     assert eval_wer.main(args) == 0
     assert len(json.loads(report.read_text())) == 2
     assert not partial.exists()
+
+
+def test_accuracy_launcher_keeps_inference_local():
+    from scripts.start_accuracy import profile
+    from app.core.config import Settings
+    from app.services.transcription.faster_whisper_provider import resolve_language
+
+    for english in (True, False):
+        values = profile(english)
+        config = Settings(**{k.lower(): v for k, v in values.items()})
+        assert config.summary_mode == "ollama" and not config.llm_is_configured
+        assert config.whisper_model == TURBO and config.whisper_beam_size == 3
+        assert config.whisper_live_window_seconds == 8
+        assert resolve_language(config.whisper_model, None, config.whisper_language) == ("en" if english else None)
+        if not english:
+            assert resolve_language(config.whisper_live_model, "hi", config.whisper_language) == "hi"

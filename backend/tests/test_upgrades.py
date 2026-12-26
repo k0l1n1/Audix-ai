@@ -437,6 +437,9 @@ def test_speech_gate_accepts_quiet_speech():
     assert has_voice_activity(result.stdout)
     quiet = np.frombuffer(result.stdout, dtype="<i2").astype(np.float32) * 0.04
     assert has_voice_activity(quiet.astype("<i2").tobytes())
+    # A distant speaker can fall below the previous 40-unit cutoff.
+    very_quiet = quiet * (25 / np.sqrt(np.mean(quiet ** 2)))
+    assert has_voice_activity(very_quiet.astype("<i2").tobytes())
 
 
 def test_decoupled_llm_and_embedding_routing(monkeypatch):

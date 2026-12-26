@@ -58,7 +58,7 @@ def has_voice_activity(
     pcm: bytes,
     *,
     sample_rate: int = 16000,
-    rms_threshold: float = 40.0,
+    rms_threshold: float = 2.0,
 ) -> bool:
     """Noise-resilient speech gate using DC/rumble filtering + bundled Silero VAD.
 
@@ -69,7 +69,8 @@ def has_voice_activity(
     usable = len(pcm) - (len(pcm) % 2)
     if usable < 320:
         return False
-    # Fast silence short-circuit before touching ONNX.
+    # Skip near-digital silence only. Quiet speech can be below 40 PCM units.
+    # Silero still decides whether a low-energy window contains speech.
     if not has_speech(pcm, threshold=rms_threshold):
         return False
     try:

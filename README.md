@@ -97,19 +97,37 @@ cd backend
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Without any API key the backend still works: transcription runs locally with faster-whisper and the
-transcript is saved. AI summaries, action items, translation and LLM chat need an LLM key — set
-`OPENAI_API_KEY` (and any OpenAI-compatible `OPENAI_BASE_URL`) in `.env`:
+### Summaries without API keys
 
-```env
-OPENAI_API_KEY=sk-...
-LLM_PROVIDER=openai
-LLM_MODEL=gpt-4o-mini
-# Or a local Ollama server:
-# OPENAI_BASE_URL=http://localhost:11434/v1
-# OPENAI_API_KEY=ollama
-# LLM_MODEL=llama3.1
+With no key or general model configured, Audix tries Qwen3 8B on the backend machine.
+If Ollama is unavailable, it generates timestamped transcript highlights locally using TextRank.
+This also works on **Regenerate summary** after editing a transcript.
+
+1. Install [Ollama](https://ollama.com/download) on the machine running the backend.
+2. Start Ollama and run `ollama pull qwen3:8b` once. Check the model with `ollama list`.
+3. To keep summary requests local even with an existing cloud key, set these backend values
+   in `.env` and restart the backend.
+
+```dotenv
+SUMMARY_MODE=ollama
+OLLAMA_SUMMARY_MODEL=qwen3:8b
+OLLAMA_SUMMARY_HOST=127.0.0.1
 ```
+
+Use `host.docker.internal` for a container with a reachable Docker host. A remote Render
+backend cannot reach Ollama on your laptop via localhost. For small servers choose
+`SUMMARY_MODE=extractive` to skip model calls entirely. The fallback selects original sentences
+in chronological order. It preserves existing tasks and does not infer decisions or owners.
+Regeneration replaces the previous summary. Long local inputs over 4,400 UTF-8 bytes use
+ranked excerpts to fit the model context and are labelled accordingly. Review the transcript
+for details that may have been omitted.
+
+The default `SUMMARY_MODE=auto` keeps an existing configured language model first.
+If none is configured, it tries local Ollama unless `LLM_PROVIDER=none` or `off`.
+Provider errors fall back to highlights. The native Ollama integration is for summaries only.
+Translation, chat, embeddings and transcription have separate settings. For a fully local
+setup use local transcription, `LLM_PROVIDER=none`, `EMBEDDING_PROVIDER=none` and
+`SUMMARY_MODE=ollama`. No model weights are included in the repository.
 
 API docs: http://127.0.0.1:8000/docs · health: http://127.0.0.1:8000/api/health
 
@@ -242,7 +260,7 @@ A ready `render.yaml` and `backend/Dockerfile` (ffmpeg + Whisper pre-download wi
 
 Speech recognition (auto language) → speaker diarization → store speakers & segments → embeddings →
 optional LLM translation → LLM summary + action-item extraction (strict JSON validated with
-Pydantic) → status completed. Warnings (for example "no LLM configured") are shown without hiding
+Pydantic) → status completed. Warnings about unavailable models are shown without hiding
 the transcript. Failures store a readable error and can be retried from the UI.
 
 ### Action-item honesty rules

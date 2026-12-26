@@ -168,12 +168,8 @@ function DashboardContent() {
 
       {health && !health.ai.llm_configured && (
         <Notice tone="info" className="mb-6">
-          Transcription runs locally, but AI summaries, action items, translation and AI chat need an LLM key. Set{" "}
-          <code className="rounded bg-white/70 px-1.5 py-0.5 text-[0.75rem]">LLM_API_KEY</code> (or{" "}
-          <code className="rounded bg-white/70 px-1.5 py-0.5 text-[0.75rem]">OPENAI_API_KEY</code>) and{" "}
-          <code className="rounded bg-white/70 px-1.5 py-0.5 text-[0.75rem]">LLM_PROVIDER=openai</code> in{" "}
-          <code className="rounded bg-white/70 px-1.5 py-0.5 text-[0.75rem]">.env</code> to enable them. Any
-          OpenAI-compatible endpoint (OpenAI, Groq, Gemini, OpenRouter) works.
+          Summaries work without an API key. Audix can use local Ollama or show timestamped
+          transcript highlights. Translation and generative chat need a configured language model.
         </Notice>
       )}
 

@@ -28,7 +28,9 @@ from app.services.audio import AudioError, convert_to_wav, probe_duration, separ
 from app.services.diarization.base import DiarizationTurn, SpeakerDiarizationProvider, assign_speakers, split_speaker_turns
 from app.services.quality import retry_uncertain
 from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
-from app.services.formatting import format_timestamp, same_language
+from app.services.formatting import build_transcript_lines, format_timestamp, same_language
+from app.services.analysis import MeetingAnalysis, analyze_transcript
+from app.services.keyless import OllamaSummary, ranked_excerpts
 from app.services.llm.base import LLMError, LLMProvider
 from app.services.registry import get_providers
 from app.services.transcription.base import (
@@ -103,7 +105,43 @@ def _embed_segments(segments: list[TranscriptSegment], embedder: EmbeddingProvid
             seg.embedding = None
 
 
-def _apply_analysis(db: Session, rec: Recording, analysis, speakers: dict[str, str]) -> None:  # noqa: ARG001
+def summarize(llm, segments, speakers, *, template="general"):
+    """Return analysis, whether it is extractive, and an optional processing warning."""
+    mode = settings.summary_mode
+    warning = None
+    excerpts = None
+    try:
+        if mode == "auto" and llm is not None:
+            return analyze_long_transcript(llm, segments, speakers, template=template), False, None
+        if mode == "ollama" or (mode == "auto" and settings.llm_provider.lower() not in {"none", "off", ""}):
+            text = "\n".join(build_transcript_lines(segments, speakers))
+            # Reserve room for instructions and output even for multilingual text.
+            reduced = len(text.encode()) > 4400
+            if reduced:
+                excerpts = ranked_excerpts(segments, speakers)
+                rows, selected = excerpts
+                lines, remaining = [], 4400
+                for i in selected:
+                    size = len(rows[i][1].encode()) + 1
+                    if size <= remaining:
+                        lines.append(i)
+                        remaining -= size
+                text = "\n".join(rows[i][1] for i in sorted(lines))
+            result = analyze_transcript(OllamaSummary(), text, template=template)
+            if reduced:
+                result.short_summary = "From selected excerpts — " + result.short_summary
+            return result, False, None
+    except LLMError:
+        logger.warning("Summary model unavailable or invalid. Using local transcript excerpts.")
+        warning = "AI analysis failed. Showing local transcript excerpts instead."
+    rows, selected = excerpts or ranked_excerpts(segments, speakers)
+    short = " … ".join(rows[i][0] for i in sorted(selected[:2]))
+    details = [rows[i][1] for i in sorted(selected[:7])]
+    return MeetingAnalysis(short_summary="Transcript highlights — " + short,
+                           detailed_summary="\n\n".join(details)), True, warning
+
+
+def _apply_analysis(db: Session, rec: Recording, analysis, speakers: dict[str, str], *, extractive=False) -> None:  # noqa: ARG001
     summary = db.scalars(select_summary(rec.id)).first()
     if summary is None:
         summary = MeetingSummary(recording_id=rec.id)
@@ -116,6 +154,9 @@ def _apply_analysis(db: Session, rec: Recording, analysis, speakers: dict[str, s
     summary.problems = analysis.problems
     summary.open_questions = analysis.open_questions
     summary.announcements = analysis.announcements
+
+    if extractive:
+        return  # Excerpts contain no task predictions. Preserve existing tasks.
 
     # Replace auto-extracted action items on (re)processing.
     db.execute(delete(ActionItem).where(ActionItem.recording_id == rec.id))
@@ -446,13 +487,6 @@ def _process(
                 and deps.llm is not None
                 and not same_language(rec.language, rec.target_language)
             )
-            should_analyze = bool(analyze and deps.llm is not None)
-            if analyze and deps.llm is None:
-                warnings.append(
-                    "AI summary and action items were skipped: no LLM is configured "
-                    "(set LLM_API_KEY or OPENAI_API_KEY, and LLM_PROVIDER=openai)."
-                )
-
             # --- Run embeddings, translation, and AI analysis concurrently (DB writes happen back on this thread) ---
             with ThreadPoolExecutor(max_workers=3, thread_name_prefix="voxai-post") as pool:
                 embed_fut = (
@@ -466,8 +500,8 @@ def _process(
                     else None
                 )
                 analysis_fut = (
-                    pool.submit(analyze_long_transcript, deps.llm, segments, speakers_map)  # type: ignore[arg-type]
-                    if should_analyze
+                    pool.submit(summarize, deps.llm, segments, speakers_map)
+                    if analyze
                     else None
                 )
 
@@ -493,8 +527,10 @@ def _process(
 
                 if analysis_fut is not None:
                     try:
-                        analysis = analysis_fut.result()
-                        _apply_analysis(db, rec, analysis, speakers_map)
+                        analysis, extractive, warning = analysis_fut.result()
+                        if warning:
+                            warnings.append(warning)
+                        _apply_analysis(db, rec, analysis, speakers_map, extractive=extractive)
                     except LLMError as exc:
                         logger.warning("Analysis failed for %s: %s", recording_id, exc)
                         warnings.append(f"AI analysis failed: {exc}")
@@ -516,8 +552,6 @@ def analyze_existing_recording(
     template: str = "general",
 ) -> None:
     """Re-run AI summary, action items, and missing embeddings on the existing edited transcript."""
-    if llm is None:
-        raise LLMError("AI analysis needs an LLM provider. Set LLM_API_KEY (or OPENAI_API_KEY) and LLM_PROVIDER.")
     segments = sorted(rec.segments, key=lambda s: (s.start_time, s.segment_index))
     if not segments:
         raise PipelineError("This recording has no transcript segments to analyse.")
@@ -526,13 +560,13 @@ def analyze_existing_recording(
     missing_embed = [s for s in segments if not s.embedding]
 
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="voxai-analyze") as pool:
-        analysis_fut = pool.submit(analyze_long_transcript, llm, segments, speakers_map, template=template)
+        analysis_fut = pool.submit(summarize, llm, segments, speakers_map, template=template)
         embed_fut = (
             pool.submit(_compute_embeddings, [s.original_text for s in missing_embed], embedder)
             if embedder is not None and missing_embed
             else None
         )
-        analysis = analysis_fut.result()
+        analysis, extractive, warning = analysis_fut.result()
         if embed_fut is not None:
             try:
                 vectors = embed_fut.result()
@@ -542,9 +576,9 @@ def analyze_existing_recording(
             except EmbeddingError as exc:
                 logger.warning("Embedding refresh skipped: %s", exc)
 
-    _apply_analysis(db, rec, analysis, speakers_map)
+    _apply_analysis(db, rec, analysis, speakers_map, extractive=extractive)
     rec.word_count = compute_word_count(segments)
-    rec.error = None
+    rec.error = warning
     db.commit()
 
 

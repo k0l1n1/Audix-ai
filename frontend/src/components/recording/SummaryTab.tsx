@@ -106,10 +106,10 @@ export function SummaryTab({
         <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gold-soft text-gold-strong">
           <Sparkles className="h-5 w-5" />
         </span>
-        <p className="mt-4 font-medium text-ink">No AI summary yet</p>
+        <p className="mt-4 font-medium text-ink">No summary yet</p>
         <p className="mt-1 max-w-md text-sm leading-relaxed text-muted">
           {rec.status === "completed"
-            ? "Summaries need an LLM. If the server has no LLM key configured, set OPENAI_API_KEY and LLM_PROVIDER=openai on the backend, then run the analysis."
+            ? "Generate a summary from your transcript. Without a language model, Audix selects timestamped highlights."
             : "The summary will appear here after processing finishes."}
         </p>
         {rec.status === "completed" && (
@@ -145,6 +145,12 @@ export function SummaryTab({
 
   return (
     <div className="space-y-5">
+      {summary.short_summary?.startsWith("Transcript highlights — ") && (
+        <p className="card p-4 text-sm text-muted">
+          These excerpts come directly from your transcript. Templates and automatic task extraction
+          require a language model. Existing tasks are unchanged.
+        </p>
+      )}
       {/* Actions toolbar */}
       <div className="card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-wrap items-center gap-2">

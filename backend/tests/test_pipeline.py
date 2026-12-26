@@ -112,14 +112,15 @@ def test_pipeline_falls_back_to_single_speaker_when_diarization_fails(client, au
     assert "Speaker detection was skipped" in detail["error"]
 
 
-def test_pipeline_without_llm_keeps_transcript_with_warning(client, auth, wav_bytes, no_ffmpeg):
+def test_pipeline_without_llm_generates_highlights(client, auth, wav_bytes, no_ffmpeg):
     rid = _create_recording(client, auth, wav_bytes)
     run_pipeline(rid, deps=_deps(llm=None, embedder=None))
     detail = client.get(f"/api/recordings/{rid}", headers=auth).json()
     assert detail["status"] == "completed"
-    assert detail["summary"] is None
+    assert detail["summary"]["short_summary"].startswith("Transcript highlights")
+    assert "[00:" in detail["summary"]["detailed_summary"]
     assert len(detail["segments"]) == 3
-    assert "no LLM is configured" in detail["error"]
+    assert not detail["action_items"]
 
 
 def test_pipeline_llm_failure_keeps_transcript(client, auth, wav_bytes, no_ffmpeg):
@@ -134,6 +135,7 @@ def test_pipeline_llm_failure_keeps_transcript(client, auth, wav_bytes, no_ffmpe
     detail = client.get(f"/api/recordings/{rid}", headers=auth).json()
     assert detail["status"] == "completed"
     assert "AI analysis failed" in detail["error"]
+    assert detail["summary"]["short_summary"].startswith("Transcript highlights")
     assert len(detail["segments"]) == 3
 
 
@@ -213,3 +215,16 @@ def test_word_level_pipeline_keeps_speaker_and_confidence(client, auth, wav_byte
     assert first["raw_text"] == "Ready?"
     assert second["raw_text"] == "Yes."
     assert second["confidence"] == .54
+
+
+def test_regenerate_without_model_preserves_tasks(client, auth, wav_bytes, no_ffmpeg, monkeypatch):
+    rid = _create_recording(client, auth, wav_bytes)
+    run_pipeline(rid, deps=_deps())
+    before = client.get(f"/api/recordings/{rid}", headers=auth).json()
+    monkeypatch.setattr("app.api.routes.recordings.get_llm", lambda: None)
+    monkeypatch.setattr("app.api.routes.recordings.get_embedder", lambda: None)
+    response = client.post(f"/api/recordings/{rid}/analyze", headers=auth, json={})
+    assert response.status_code == 200
+    detail = response.json()
+    assert detail["summary"]["short_summary"].startswith("Transcript highlights")
+    assert detail["action_items"] == before["action_items"] != []

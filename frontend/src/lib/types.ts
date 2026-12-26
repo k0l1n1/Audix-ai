@@ -155,6 +155,7 @@ export type Health = {
   environment: string;
   ai: {
     llm_configured: boolean;
+    summary_mode?: "provider" | "extractive";
     llm_provider?: string;
     llm_proofread_enabled?: boolean;
     transcription_provider: string;

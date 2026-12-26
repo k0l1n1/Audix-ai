@@ -115,3 +115,25 @@ def convert_to_wav(src: str | Path, dst: str | Path, sample_rate: int = 16000, *
     if result.returncode != 0 or not dst.exists():
         raise AudioError(f"Could not decode audio file: {result.stderr[-300:]}")
     return dst
+
+
+def separate_call_channels(src: str | Path, directory: Path) -> list[Path]:
+    """Return two aligned tracks only for an explicitly selected stereo call."""
+    if not shutil.which(settings.ffprobe_bin):
+        raise AudioError("Separate-channel transcription requires ffprobe.")
+    probe = _run([settings.ffprobe_bin, "-v", "error", "-select_streams", "a:0",
+                  "-show_entries", "stream=channels", "-of", "csv=p=0", str(src)], timeout=60)
+    if probe.returncode or probe.stdout.strip() != "2":
+        return []
+    tracks = []
+    for channel in range(2):
+        path = directory / f"caller-{channel}.wav"
+        filters = f"pan=mono|c0=c{channel}"
+        if chain := build_preprocess_filter():
+            filters += "," + chain
+        result = _run([settings.ffmpeg_bin, "-nostdin", "-y", "-i", str(src), "-map", "0:a:0",
+                       "-af", filters, "-ar", "16000", "-c:a", "pcm_s16le", str(path)])
+        if result.returncode or not path.exists():
+            raise AudioError(f"Could not extract call channel {channel + 1}.")
+        tracks.append(path)
+    return tracks

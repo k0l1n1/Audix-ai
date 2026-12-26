@@ -1,4 +1,4 @@
-"""OpenAI-compatible chat completions client (OpenAI, Groq, OpenRouter, Ollama, vLLM...)."""
+"""OpenAI-compatible chat completions client (OpenAI, Groq, OpenRouter, vLLM...)."""
 from __future__ import annotations
 
 import httpx
@@ -48,6 +48,12 @@ class OpenAICompatibleLLM(LLMProvider):
             raise LLMError(f"LLM error {response.status_code}: {response.text[:300]}")
         try:
             data = response.json()
-            return str(data["choices"][0]["message"]["content"] or "")
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            choice = data["choices"][0]
+            if choice.get("finish_reason") in {"length", "content_filter"}:
+                raise LLMError("The provider returned an incomplete response.")
+            content = choice["message"]["content"]
+            if not isinstance(content, str) or not content.strip():
+                raise LLMError("The provider returned no text.")
+            return content
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
             raise LLMError("The LLM response has an unexpected format.") from exc

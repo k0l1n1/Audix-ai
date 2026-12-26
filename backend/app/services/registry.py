@@ -61,6 +61,12 @@ def get_transcription_provider() -> TranscriptionProvider:
 
 
 @lru_cache(maxsize=1)
+def get_retry_provider(model: str) -> FasterWhisperProvider:
+    """Allocate optional local weights only when there is a span worth reviewing."""
+    return _local_transcriber(model_name=model, beam_size=3, condition_on_previous_text=False)
+
+
+@lru_cache(maxsize=1)
 def get_live_transcription_provider() -> TranscriptionProvider:
     """Fast provider for live windows. Uploads use the more accurate get_transcription_provider()."""
     provider = settings.whisper_provider.lower()
@@ -158,6 +164,7 @@ def reset_registry() -> None:
     for fn in (
         get_transcription_provider,
         get_live_transcription_provider,
+        get_retry_provider,
         get_diarizer,
         get_llm,
         get_embedder,

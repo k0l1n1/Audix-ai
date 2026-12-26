@@ -19,6 +19,45 @@ language probability of at least 0.70 when that score is available. It then hold
 the session. This can miss language switches within a conversation. English-only models such as
 `small.en` reject explicit non-English requests. The language setting cannot make them multilingual.
 
+## Turbo for local uploads
+
+See the [paired upload benchmark](TURBO.md) before choosing a model. To try Turbo, install
+`backend/requirements-ai.txt` alongside the regular backend requirements, merge the keys from
+[turbo.env.example](turbo.env.example) into the backend environment and restart the backend.
+Keep your existing database, storage and authentication settings. The two essential changes are
+`WHISPER_MODEL=large-v3-turbo-int8` and `WHISPER_BEAM_SIZE=3`. Switching back to `small` and beam 5
+restores the default upload profile. Live recognition continues to use `base`.
+
+The alias downloads a pinned [CTranslate2 conversion](https://huggingface.co/Zoont/faster-whisper-large-v3-turbo-int8-ct2)
+on first use and verifies the SHA-256 of the weights. Allow about 0.82 GB of disk for Turbo alone
+and additional memory for inference and the live model. Turbo uses temperature zero without sampling retries.
+For Docker, use the same model for the build and runtime. Run from the repository root.
+
+```bash
+docker build --build-arg INSTALL_AI=1 --build-arg WHISPER_MODEL=large-v3-turbo-int8 \
+  --build-arg WHISPER_LIVE_MODEL=base -t audix-turbo ./backend
+```
+
+### Optional features for local uploads
+
+All three options are disabled by default and are separate from the benchmark.
+
+- **Recurring spelling errors**. Set `WHISPER_LEARN_FROM_EDITS=true` to reuse manual edits.
+  The server reads up to 300 manually edited segments from the same owner's other completed
+  recordings in the same language. A similar replacement must agree across at least two recordings
+  in a matching adjacent-word context. Only one word below 0.65 probability may change per segment.
+  The original remains available for review. Deleting examples affects future inference.
+  The backend setting applies to every account. Learned text can appear in summaries, exports
+  and calls to configured analysis providers. Review private names before enabling it.
+- **Uncertain spans**. With `small` as primary, set `WHISPER_RETRY_UNCERTAIN=true` and
+  `WHISPER_RETRY_MODEL=large-v3-turbo-int8` to load Turbo on demand. Both models may stay in RAM.
+  The alternate model uses beam 3 and must reach 0.85 mean word probability plus pass the
+  similarity, word count and protected-value checks. These confidence thresholds are experimental.
+- **Stereo calls**. Use `AUDIO_SEPARATE_CHANNELS=true` only on servers receiving calls with
+  one participant isolated on each channel. Each stereo channel gets its own recognition pass
+  and speaker label, including during overlap. Retries are bounded per channel. Ordinary stereo
+  can duplicate speech. Mono uses the regular pipeline.
+
 ## Reviewing a transcript
 
 - Play segments marked **Check audio**. The local model's average word probability fell below 0.75.
@@ -42,7 +81,7 @@ Change one variable per run. Keep a held-out set of recordings for final evaluat
 
 | Setting | Behavior |
 |---|---|
-| `WHISPER_RETRY_UNCERTAIN=true` | Retry up to four local spans of 1–15 seconds and at least three words with mean probability below 0.70. Beam 8, no preceding context. Accept only one similar segment with the same word count, protected values and a mean improvement of at least 0.10. |
+| `WHISPER_RETRY_UNCERTAIN=true` | With a blank retry model, retry up to four local spans of 1–15 seconds and at least three words with mean probability below 0.70. Beam 8, no preceding context. Accept only one similar segment with the same word count, protected values and a mean improvement of at least 0.10. |
 | `AUDIO_ADAPTIVE=true` | Probe the first 30 seconds. Skip dynamic leveling at mean volume ≥ −24 dBFS when preprocessing is enabled. Check recordings with loud introductions and quiet speakers. |
 | `WHISPER_LIVE_WINDOW_SECONDS=8` | Process fewer windows on slow CPUs. The first live update takes longer. Valid range 2–12 seconds. Explicit WebSocket overrides still work. |
 

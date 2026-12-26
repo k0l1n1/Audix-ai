@@ -41,7 +41,7 @@ const PROCESS_STEPS = [
   { label: "Speech recognition", at: 35 },
   { label: "Speaker detection", at: 50 },
   { label: "Translation and embeddings", at: 75 },
-  { label: "AI summary and action items", at: 95 },
+  { label: "Summary and action items", at: 95 },
 ];
 
 const EXPORT_OPTIONS: { format: ExportFormat; label: string; hint: string }[] = [
@@ -374,7 +374,7 @@ function RecordingDetailContent() {
       { key: "overview" as TabKey, label: "Overview", icon: <Gauge className="h-4 w-4" />, badge: null as string | null, dot: false },
       { key: "transcript" as TabKey, label: "Transcript", icon: <FileText className="h-4 w-4" />, badge: rec.segments.length ? String(rec.segments.length) : null, dot: false },
       { key: "speakers" as TabKey, label: "Speakers", icon: <Users className="h-4 w-4" />, badge: rec.speakers.length ? String(rec.speakers.length) : null, dot: false },
-      { key: "summary" as TabKey, label: "AI Summary", icon: <Sparkles className="h-4 w-4" />, badge: null, dot: Boolean(rec.summary) },
+      { key: "summary" as TabKey, label: "Summary", icon: <Sparkles className="h-4 w-4" />, badge: null, dot: Boolean(rec.summary) },
       { key: "actions" as TabKey, label: "Action Items", icon: <CheckSquare className="h-4 w-4" />, badge: pendingActions ? String(pendingActions) : null, dot: false },
       { key: "chat" as TabKey, label: "AI Chat", icon: <MessageSquareText className="h-4 w-4" />, badge: null, dot: false },
     ];
@@ -639,7 +639,7 @@ function RecordingDetailContent() {
               disabled={analyzing || reprocessing}
             >
               {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-              Refresh AI summary
+              Refresh summary
             </button>
           }
         >

@@ -368,7 +368,7 @@ export function TranscriptTab({
                     {segment.raw_text && segment.raw_text !== segment.original_text && (
                       <details className="mt-1 text-xs text-muted">
                         <summary className="cursor-pointer">
-                          {segment.correction_source === "user" ? "Edited" : segment.correction_source === "retry" ? "Re-decoded" : "AI corrected"} · Show original
+                          {segment.correction_source === "user" ? "Edited" : segment.correction_source === "learned" ? "Learned spelling" : segment.correction_source === "retry" ? "Re-decoded" : "AI corrected"} · Show original
                         </summary>
                         <p className="mt-1 whitespace-pre-wrap">{segment.raw_text}</p>
                       </details>

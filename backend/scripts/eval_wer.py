@@ -128,6 +128,8 @@ def main(argv: list[str]) -> int:
         f"normalize_numbers: {args.normalize_numbers}"
     )
 
+    if args.report:
+        partial = args.report.with_name(args.report.name + ".partial.jsonl")
     report = []
     summary: list[tuple[str, str, float, float, int, int, float]] = []
     for mode in modes:
@@ -191,6 +193,10 @@ def main(argv: list[str]) -> int:
                                        wer=scored.wer, cer=c_err, rtf=rtf, insertions=scored.insertions,
                                        substitutions=scored.substitutions, deletions=scored.deletions,
                                        reference_words=scored.reference_words))
+                    if args.report:
+                        # Keep a recoverable record if a long evaluation is interrupted.
+                        with partial.open("a" if len(report) > 1 else "w", encoding="utf-8") as stream:
+                            print(json.dumps(report[-1], ensure_ascii=False), file=stream)
                     cer_part = f" CER {c_err * 100:4.1f}%" if args.show_cer else ""
                     print(
                         f"  {audio.name}: WER {scored.wer * 100:5.1f}%{cer_part} "
@@ -214,6 +220,7 @@ def main(argv: list[str]) -> int:
         )
     if args.report:
         args.report.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        partial.unlink()
     return 0
 
 

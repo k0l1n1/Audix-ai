@@ -53,7 +53,7 @@ def test_analyze_only_preserves_manual_edits_and_speakers(client, auth, wav_byte
             segment_index=0,
             start_time=0.0,
             end_time=4.0,
-            original_text="Hand-edited sentence about the launch checklist.",
+            original_text="Hand-edited notes. Priya will prepare the launch checklist by Friday. Review the budget.",
         )
         db.add(seg)
         db.commit()
@@ -65,7 +65,7 @@ def test_analyze_only_preserves_manual_edits_and_speakers(client, auth, wav_byte
     res = client.post(f"/api/recordings/{rid}/analyze", headers=auth, json={"template": "standup"})
     assert res.status_code == 200
     detail = res.json()
-    assert detail["segments"][0]["original_text"] == "Hand-edited sentence about the launch checklist."
+    assert detail["segments"][0]["original_text"] == "Hand-edited notes. Priya will prepare the launch checklist by Friday. Review the budget."
     assert detail["speakers"][0]["display_name"] == "Maya"
     assert detail["summary"] is not None
     assert len(detail["action_items"]) == 2
@@ -437,6 +437,9 @@ def test_speech_gate_accepts_quiet_speech():
     assert has_voice_activity(result.stdout)
     quiet = np.frombuffer(result.stdout, dtype="<i2").astype(np.float32) * 0.04
     assert has_voice_activity(quiet.astype("<i2").tobytes())
+    # A distant speaker can fall below the previous 40-unit cutoff.
+    very_quiet = quiet * (25 / np.sqrt(np.mean(quiet ** 2)))
+    assert has_voice_activity(very_quiet.astype("<i2").tobytes())
 
 
 def test_decoupled_llm_and_embedding_routing(monkeypatch):
@@ -466,14 +469,14 @@ def test_decoupled_llm_and_embedding_routing(monkeypatch):
         assert llm.base_url == "https://api.groq.com/openai/v1"
         assert get_embedder() is None
 
-        # 2. Keyless localhost LLM (e.g., Ollama) works when llm_base_url is localhost.
+        # 2. Keyless local OpenAI-compatible LLM works when llm_base_url is localhost.
         monkeypatch.setattr(settings, "llm_api_key", None)
-        monkeypatch.setattr(settings, "llm_base_url", "http://localhost:11434/v1")
+        monkeypatch.setattr(settings, "llm_base_url", "http://localhost:1234/v1")
         reset_registry()
         local_llm = get_llm()
         assert isinstance(local_llm, OpenAICompatibleLLM)
         assert local_llm.api_key == "local"
-        assert local_llm.base_url == "http://localhost:11434/v1"
+        assert local_llm.base_url == "http://localhost:1234/v1"
 
         # 3. Official OpenAI key keeps auto embeddings enabled; explicit onnx stays local.
         monkeypatch.setattr(settings, "openai_api_key", "sk_test")

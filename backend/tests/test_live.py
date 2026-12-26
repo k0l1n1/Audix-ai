@@ -342,3 +342,20 @@ def test_websocket_rejects_invalid_token(client):
         message = socket.receive_json()
         assert message["type"] == "error"
         assert "unauthorized" in message["message"].lower()
+
+
+def test_very_quiet_windows_reach_the_speech_detector(monkeypatch):
+    import faster_whisper.vad as vad
+    from app.services.live import has_voice_activity
+
+    calls = []
+    def detector(samples, **kwargs):
+        calls.append(len(samples))
+        return [{"start": 0, "end": len(samples)}]
+
+    monkeypatch.setattr(vad, "get_speech_timestamps", detector)
+    quiet = _pcm(1, amplitude=35)
+    assert not has_speech(quiet, threshold=40)
+    assert has_voice_activity(quiet)
+    assert not has_voice_activity(_silence(1))
+    assert calls == [16000]

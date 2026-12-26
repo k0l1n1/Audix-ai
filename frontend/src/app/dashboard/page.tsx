@@ -166,10 +166,10 @@ function DashboardContent() {
         </Notice>
       )}
 
-      {health && !health.ai.llm_configured && (
+      {health && (health.ai.summary_mode === "extractive" || !health.ai.llm_configured) && (
         <Notice tone="info" className="mb-6">
-          Summaries work without an API key. Audix can use local Ollama or show timestamped
-          transcript highlights. Translation and generative chat need a configured language model.
+          Local highlights are on. Open a recording’s Summary tab to jump to important moments.
+          Structured summaries and automatic tasks require a configured language model.
         </Notice>
       )}
 

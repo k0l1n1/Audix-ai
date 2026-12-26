@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { formatDuration } from "@/lib/format";
 import type { MeetingSummary, RecordingDetail, SummaryTemplate } from "@/lib/types";
-import type { TabProps } from "./shared";
+import { highlightPrefix, type TabProps } from "./shared";
 
 type SectionKey = "topics" | "key_points" | "decisions" | "problems" | "open_questions" | "announcements";
 
@@ -75,6 +75,7 @@ function buildMarkdownReport(rec: RecordingDetail, summary: MeetingSummary): str
 
 export function SummaryTab({
   rec,
+  onSeek,
   onReprocess,
   reprocessing,
   onAnalyzeOnly,
@@ -88,6 +89,7 @@ export function SummaryTab({
   const [template, setTemplate] = useState<SummaryTemplate>("general");
   const [copied, setCopied] = useState(false);
   const summary = rec.summary;
+  const highlights = summary?.short_summary.startsWith(highlightPrefix);
 
   const copyMarkdown = async () => {
     if (!summary) return;
@@ -129,12 +131,12 @@ export function SummaryTab({
             {rec.segments.length > 0 ? (
               <button type="button" className="btn btn-gold" onClick={() => onAnalyzeOnly(template)} disabled={analyzing}>
                 {analyzing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                {analyzing ? "Analysing…" : "Run AI analysis"}
+                {analyzing ? "Analysing…" : "Generate summary"}
               </button>
             ) : (
               <button type="button" className="btn btn-gold" onClick={onReprocess} disabled={reprocessing}>
                 {reprocessing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-                {reprocessing ? "Queuing…" : "Run AI analysis"}
+                {reprocessing ? "Queuing…" : "Generate summary"}
               </button>
             )}
           </div>
@@ -145,10 +147,10 @@ export function SummaryTab({
 
   return (
     <div className="space-y-5">
-      {summary.short_summary?.startsWith("Transcript highlights — ") && (
+      {highlights && (
         <p className="card p-4 text-sm text-muted">
-          These excerpts come directly from your transcript. Templates and automatic task extraction
-          require a language model. Existing tasks are unchanged.
+          These are direct quotes from the transcript. Select a timestamp to listen.
+          Existing tasks are unchanged.
         </p>
       )}
       {/* Actions toolbar */}
@@ -171,7 +173,7 @@ export function SummaryTab({
             className="btn btn-ghost btn-sm"
             onClick={() => onAnalyzeOnly(template)}
             disabled={analyzing || rec.segments.length === 0}
-            title="Re-run AI analysis using your edited transcript and speaker names"
+            title="Refresh summary using your edited transcript and speaker names"
           >
             {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
             {analyzing ? "Refreshing…" : "Regenerate summary"}
@@ -188,28 +190,43 @@ export function SummaryTab({
         <div className="border-b border-line bg-gradient-to-br from-white to-gold-soft/40 px-6 py-6">
           <p className="eyebrow inline-flex items-center gap-1.5">
             <Sparkles className="h-3.5 w-3.5" />
-            Short summary
+            {highlights ? "Local highlights" : "Short summary"}
           </p>
-          <p className="mt-3 text-[1.05rem] leading-relaxed text-ink">{summary.short_summary}</p>
+          <p className="mt-3 text-[1.05rem] leading-relaxed text-ink">{highlights ? summary.short_summary.slice(highlightPrefix.length) : summary.short_summary}</p>
         </div>
         <div className="px-6 py-6">
           <p className="eyebrow inline-flex items-center gap-1.5">
             <FileText className="h-3.5 w-3.5" />
-            Detailed summary
+            {highlights ? "In the recording" : "Detailed summary"}
           </p>
           <div className="mt-3 space-y-3 text-[0.93rem] leading-relaxed text-muted">
             {summary.detailed_summary
               .split(/\n+/)
               .map((para) => para.trim())
               .filter(Boolean)
-              .map((para, index) => (
-                <p key={index}>{para}</p>
-              ))}
+              .map((para, index) => {
+                const stamp = highlights && /^\[(\d+:\d{2}(?::\d{2})?)\] /.exec(para);
+                if (!stamp) return <p key={index}>{para}</p>;
+                const seconds = stamp[1].split(":").reduce((n, part) => n * 60 + Number(part), 0);
+                return (
+                  <p key={index} className="flex items-baseline gap-3">
+                    <button
+                      type="button"
+                      className="chip chip-gold shrink-0 tabular-nums hover:underline"
+                      aria-label={`Listen at ${stamp[1]}`}
+                      onClick={() => onSeek(seconds, true)}
+                    >
+                      {stamp[1]}
+                    </button>
+                    <span>{para.slice(stamp[0].length)}</span>
+                  </p>
+                );
+              })}
           </div>
         </div>
       </section>
 
-      <div className="grid gap-4 md:grid-cols-2">
+      {!highlights && <div className="grid gap-4 md:grid-cols-2">
         {SECTIONS.map((section) => {
           const items = sectionItems(summary, section.key);
           return (
@@ -236,11 +253,10 @@ export function SummaryTab({
             </section>
           );
         })}
-      </div>
+      </div>}
 
       <p className="text-xs leading-relaxed text-faint">
-        Generated by an AI model from the transcript only. Check important facts against the recording before you act
-        on them.
+        Check important details against the recording before acting on them.
       </p>
     </div>
   );

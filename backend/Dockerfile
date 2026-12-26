@@ -30,7 +30,8 @@ ARG WHISPER_MODEL=small
 ARG WHISPER_LIVE_MODEL=base
 ENV WHISPER_MODEL=${WHISPER_MODEL} \
     WHISPER_LIVE_MODEL=${WHISPER_LIVE_MODEL}
-RUN if [ "$INSTALL_AI" = "1" ]; then python -c "from faster_whisper import WhisperModel; [WhisperModel(name, device='cpu', compute_type='int8') for name in ('${WHISPER_MODEL}', '${WHISPER_LIVE_MODEL}') if name]"; fi
+COPY app/services/transcription/checkpoints.py /app/checkpoints.py
+RUN if [ "$INSTALL_AI" = "1" ]; then python /app/checkpoints.py; fi
 
 COPY app ./app
 

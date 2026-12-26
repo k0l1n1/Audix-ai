@@ -192,6 +192,8 @@ The defaults support multilingual uploads and live transcription. When upgrading
 existing environment overrides and apply migrations through `0004_transcript_quality.sql`.
 See [accuracy and upgrade notes](docs/ACCURACY.md) for evaluation instructions.
 
+Compare [Turbo and small on 18 clips](docs/TURBO.md) or try the [optional Turbo profile](docs/ACCURACY.md#turbo-for-local-uploads).
+
 Historical English measurements with the previous scorer follow.
 
 - Earlier test set (1 JFK clip + 5 TTS clips, each also mixed with background noise): clean speech

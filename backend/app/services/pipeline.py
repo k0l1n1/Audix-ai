@@ -22,8 +22,9 @@ from app.db.models import (
     Speaker,
     TranscriptSegment,
 )
+from app.services.adaptation import adapt, fit_history
 from app.services.analysis import analyze_long_transcript
-from app.services.audio import AudioError, convert_to_wav, probe_duration
+from app.services.audio import AudioError, convert_to_wav, probe_duration, separate_call_channels
 from app.services.diarization.base import DiarizationTurn, SpeakerDiarizationProvider, assign_speakers, split_speaker_turns
 from app.services.quality import retry_uncertain
 from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
@@ -33,6 +34,7 @@ from app.services.registry import get_providers
 from app.services.transcription.base import (
     TranscriptionError,
     TranscriptionProvider,
+    TranscriptionResult,
     build_transcription_prompt,
 )
 from app.services.proofread import proofread_texts
@@ -265,6 +267,33 @@ def _transcribe_and_diarize(
     return transcription, turns, diar_warning
 
 
+def _transcribe_channels(
+    provider: TranscriptionProvider, tracks: list[Path], language: str | None, prompt: str | None,
+) -> tuple[TranscriptionResult, list[DiarizationTurn], str | None]:
+    """Keep concurrent utterances intact and bind speakers to physical channels."""
+    combined = TranscriptionResult(language=language, provider=provider.name)
+    turns = []
+    languages = set()
+    for index, path in enumerate(tracks):
+        result = provider.transcribe(str(path), language=language, initial_prompt=prompt)
+        combined.duration = max(combined.duration, result.duration)
+        if not result.segments:
+            continue
+        if result.language:
+            languages.add(result.language)
+        if settings.whisper_retry_uncertain:
+            retry_uncertain(provider, path, result.segments, result.language, prompt)
+        label = f"channel-{index}"
+        for seg in result.segments:
+            seg.speaker_label = label
+            turns.append(DiarizationTurn(seg.start, seg.end, label))
+        combined.segments.extend(result.segments)
+    combined.segments.sort(key=lambda seg: seg.start)
+    if len(languages) == 1:
+        combined.language = next(iter(languages))
+    return combined, turns, None
+
+
 def _process(
     recording_id: str,
     db_factory: sessionmaker,
@@ -291,7 +320,10 @@ def _process(
 
         with audio_ctx as audio_file, tempfile.TemporaryDirectory(prefix="voxai_") as tmp:
             try:
-                wav_path = convert_to_wav(audio_file, Path(tmp) / "audio.wav")
+                tracks = []
+                if settings.audio_separate_channels and deps.transcriber.name == "faster_whisper":
+                    tracks = separate_call_channels(audio_file, Path(tmp))
+                wav_path = tracks[0] if tracks else convert_to_wav(audio_file, Path(tmp) / "audio.wav")
             except AudioError as exc:
                 raise PipelineError(str(exc)) from exc
 
@@ -308,12 +340,14 @@ def _process(
                 speaker_names=[s.display_name for s in rec.speakers if s.display_name],
             )
             try:
-                transcription, turns, diar_warning = _transcribe_and_diarize(
-                    wav_path,
-                    deps=deps,
-                    language=rec.language or None,
-                    initial_prompt=prompt_hint,
-                )
+                if tracks:
+                    transcription, turns, diar_warning = _transcribe_channels(
+                        deps.transcriber, tracks, rec.language, prompt_hint
+                    )
+                else:
+                    transcription, turns, diar_warning = _transcribe_and_diarize(
+                        wav_path, deps=deps, language=rec.language or None, initial_prompt=prompt_hint
+                    )
             except TranscriptionError as exc:
                 raise PipelineError(str(exc)) from exc
 
@@ -327,9 +361,13 @@ def _process(
                 raise PipelineError("No speech was detected in this audio.")
             _set_progress(db, rec, 50)
 
-            segments_data = split_speaker_turns(transcription.segments, turns)
-            if settings.whisper_retry_uncertain:
+            segments_data = transcription.segments if tracks else split_speaker_turns(transcription.segments, turns)
+            if settings.whisper_retry_uncertain and not tracks:
                 retry_uncertain(deps.transcriber, wav_path, segments_data, rec.language, prompt_hint)
+
+            spelling = {}
+            if settings.whisper_learn_from_edits and deps.transcriber.name == "faster_whisper":
+                spelling = fit_history(db, rec)
 
             # --- Persist speakers + segments (replace old ones on reprocess) ---
             db.execute(delete(TranscriptSegment).where(TranscriptSegment.recording_id == rec.id))
@@ -362,6 +400,7 @@ def _process(
             assigned = [label_map[s.speaker_label] if s.speaker_label else next(fallback) for s in segments_data]
             segments: list[TranscriptSegment] = []
             for idx, (seg_data, label) in enumerate(zip(segments_data, assigned)):
+                adapted = adapt(seg_data, spelling)
                 speaker = speaker_rows.get(label) or speaker_rows[labels[0]]
                 row = TranscriptSegment(
                     recording_id=rec.id,
@@ -371,7 +410,7 @@ def _process(
                     end_time=round(max(seg_data.start, seg_data.end), 3),
                     original_text=seg_data.text.strip(),
                     raw_text=seg_data.first_pass or seg_data.text.strip(),
-                    correction_source="retry" if seg_data.first_pass else None,
+                    correction_source="learned" if adapted else ("retry" if seg_data.first_pass else None),
                     confidence=seg_data.confidence,
                     language=rec.language,
                 )
@@ -392,7 +431,7 @@ def _process(
                         context_hint=prompt_hint,
                     )
                     for seg, fixed in zip(segments, corrected):
-                        if fixed != seg.original_text:
+                        if fixed != seg.original_text and seg.correction_source != "learned":
                             seg.correction_source = "proofread"
                             seg.original_text = fixed
                     rec.word_count = compute_word_count(segments)
@@ -530,7 +569,7 @@ def proofread_existing_recording(
         tags=list(rec.tags or []),
         speaker_names=[s.display_name for s in rec.speakers if s.display_name],
     )
-    segments_to_check = [s for s in segments if s.correction_source != "user"]
+    segments_to_check = [s for s in segments if s.correction_source not in {"user", "learned"}]
     corrected = proofread_texts(llm, [s.original_text for s in segments_to_check], context_hint=context_hint)
 
     changed: list[TranscriptSegment] = []

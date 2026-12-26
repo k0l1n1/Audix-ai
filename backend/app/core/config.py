@@ -78,8 +78,11 @@ class Settings(BaseSettings):
     whisper_model: str = "small"
     whisper_live_model: str = "base"
     whisper_language: str = ""
+    whisper_learn_from_edits: bool = False
+    whisper_retry_model: str = ""
     whisper_retry_uncertain: bool = False
     whisper_vocabulary: str = ""
+    audio_separate_channels: bool = False
     audio_adaptive: bool = False
     # auto = CUDA when CTranslate2 or torch sees a GPU, else CPU. cuda forces the GPU and fails
     # if CUDA is missing. cpu forces CPU.

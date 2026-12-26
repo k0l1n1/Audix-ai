@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
+from app.services.transcription.checkpoints import TURBO, checkpoint
 from app.services.transcription.base import (
     TranscriptSegmentData,
     TranscriptionError,
@@ -110,7 +111,7 @@ class FasterWhisperProvider(TranscriptionProvider):
                 device = resolve_device(self.device)
                 compute_type = resolve_compute_type(device, self.compute_type)
                 self._model = WhisperModel(
-                    self.model_name,
+                    checkpoint(self.model_name),
                     device=device,
                     compute_type=compute_type,
                     cpu_threads=self.cpu_threads,
@@ -133,18 +134,21 @@ class FasterWhisperProvider(TranscriptionProvider):
         word_timestamps: bool = False,
     ) -> TranscriptionResult:
         resolved_language = resolve_language(self.model_name, language, self.default_language)
-        model = self._load()
         effective_beam = max(1, beam_size if beam_size is not None else self.beam_size)
         if condition_on_previous_text is None:
             use_previous = self.condition_on_previous_text
         else:
             use_previous = condition_on_previous_text
         extra_kwargs: dict[str, Any] = {}
+        if self.model_name == TURBO:
+            # Bound decoding on difficult speech instead of sampling up to six retries.
+            extra_kwargs["temperature"] = 0.0
         if word_timestamps:
             extra_kwargs["word_timestamps"] = True
             if effective_beam == 1:
                 extra_kwargs["temperature"] = 0.0
         try:
+            model = self._load()
             segments_iter, info = model.transcribe(
                 audio_input,
                 language=resolved_language,

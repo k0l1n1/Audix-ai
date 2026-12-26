@@ -7,8 +7,10 @@ import wave
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from app.core.config import settings
+from app.services.registry import get_retry_provider
 from app.services.accuracy import normalize_words
-from app.services.transcription.base import TranscriptSegmentData, TranscriptionError, TranscriptionProvider
+from app.services.transcription.base import TranscriptSegmentData, TranscriptionProvider
 
 logger = logging.getLogger(__name__)
 
@@ -38,22 +40,32 @@ def retry_uncertain(provider: TranscriptionProvider, path: Path, segments: list[
                   and 1 <= s.end - s.start <= 15 and len(s.words) >= 3]
     if not candidates:
         return
+    model = settings.whisper_retry_model.strip()
+    alternate = bool(model and model != getattr(provider, "model_name", None))
+    decoder = get_retry_provider(model) if alternate else provider
     with wave.open(str(path), "rb") as audio:
         rate = audio.getframerate()
         for seg in sorted(candidates, key=lambda s: s.confidence)[:4]:
             audio.setpos(min(audio.getnframes(), max(0, round(seg.start * rate))))
             pcm = audio.readframes(round((seg.end - seg.start) * rate))
             try:
-                result = provider.transcribe_pcm(pcm, sample_rate=rate, language=language,
-                                                 initial_prompt=prompt, beam_size=8,
-                                                 condition_on_previous_text=False, word_timestamps=True)
-            except TranscriptionError:
+                result = decoder.transcribe_pcm(
+                    pcm, sample_rate=rate, language=language, initial_prompt=prompt,
+                    beam_size=3 if alternate else 8, condition_on_previous_text=False,
+                    word_timestamps=True,
+                )
+            except (OSError, RuntimeError, ValueError):
+                if alternate:
+                    logger.warning("Optional alternate decoder unavailable. Keeping the primary transcript.")
+                    return
                 logger.warning("Optional second pass failed at %.2fs", seg.start)
                 continue
             if len(result.segments) != 1:
                 continue
             new = result.segments[0]
-            if (new.confidence is None or new.confidence < seg.confidence + 0.10
+            # Scores from different networks need not be on the same scale.
+            minimum = .85 if alternate else seg.confidence + .10
+            if (new.confidence is None or new.confidence < minimum
                     or new.text == seg.text or len(new.words) != len(seg.words)
                     or not safe_change(seg.text, new.text)):
                 continue

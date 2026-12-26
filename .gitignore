@@ -23,10 +23,11 @@ htmlcov/
 
 # --- Backend runtime data ---
 backend/data/
-backend/*.db
-backend/*.db-journal
-backend/*.db-wal
-backend/*.db-shm
+**/backend/data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.sqlite3
 
 # --- Node / Next.js ---

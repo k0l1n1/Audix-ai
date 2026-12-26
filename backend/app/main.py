@@ -41,10 +41,7 @@ async def lifespan(app: FastAPI):
     except Exception:  # noqa: BLE001 - startup must continue even if recovery fails
         logger.exception("Could not recover pending recordings")
     if not settings.llm_is_configured:
-        logger.warning(
-            "LLM API key is not configured. AI summaries, action items, translation and LLM chat are disabled. "
-            "Set LLM_API_KEY (or OPENAI_API_KEY) and LLM_PROVIDER=openai to enable them."
-        )
+        logger.info("No general LLM configured. Keyless summaries remain available.")
     if settings.environment != "test" and settings.whisper_provider.lower() == "faster_whisper":
         def _warm() -> None:
             try:

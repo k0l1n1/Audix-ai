@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -97,6 +98,9 @@ class Settings(BaseSettings):
     transcription_model: str = "whisper-1"
 
     # --- LLM ---
+    summary_mode: Literal["auto", "ollama", "extractive"] = "auto"
+    ollama_summary_model: str = "qwen3:8b"
+    ollama_summary_host: Literal["127.0.0.1", "host.docker.internal"] = "127.0.0.1"
     llm_provider: str = "openai"  # openai (OpenAI-compatible) | none
     llm_api_key: str | None = None
     llm_base_url: str | None = None

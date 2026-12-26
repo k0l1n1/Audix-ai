@@ -23,15 +23,14 @@ from app.db.models import (
     TranscriptSegment,
 )
 from app.services.adaptation import adapt, fit_history
-from app.services.analysis import analyze_long_transcript
+from app.services.analysis import MeetingAnalysis, analyze_long_transcript
 from app.services.audio import AudioError, convert_to_wav, probe_duration, separate_call_channels
 from app.services.diarization.base import DiarizationTurn, SpeakerDiarizationProvider, assign_speakers, split_speaker_turns
 from app.services.quality import retry_uncertain
 from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
 from app.services.formatting import build_transcript_lines, format_timestamp, same_language
-from app.services.analysis import MeetingAnalysis, analyze_transcript
 from app.services.summary_checks import UnsupportedClaim, check_summary
-from app.services.keyless import OllamaSummary, ranked_excerpts
+from app.services.highlights import ranked_excerpts
 from app.services.llm.base import LLMError, LLMProvider
 from app.services.registry import get_providers
 from app.services.transcription.base import (
@@ -106,46 +105,29 @@ def _embed_segments(segments: list[TranscriptSegment], embedder: EmbeddingProvid
             seg.embedding = None
 
 
-def summarize(llm, segments, speakers, *, template="general"):
+def summarize(
+    llm: LLMProvider | None, segments: list[TranscriptSegment], speakers: dict[str, str], *, template: str = "general"
+) -> tuple[MeetingAnalysis, bool, str | None]:
     """Return analysis, whether it is extractive, and an optional processing warning."""
-    mode = settings.summary_mode
     warning = None
-    excerpts = None
-    try:
-        if mode == "auto" and llm is not None:
-            return analyze_long_transcript(llm, segments, speakers, template=template), False, None
-        if mode == "ollama" or (mode == "auto" and settings.llm_provider.lower() not in {"none", "off", ""}):
-            text = "\n".join(build_transcript_lines(segments, speakers))
-            # Reserve room for instructions and output even for multilingual text.
-            reduced = len(text.encode()) > 4400
-            if reduced:
-                excerpts = ranked_excerpts(segments, speakers)
-                rows, selected = excerpts
-                lines, remaining = [], 4400
-                for i in selected:
-                    size = len(rows[i][1].encode()) + 1
-                    if size <= remaining:
-                        lines.append(i)
-                        remaining -= size
-                text = "\n".join(rows[i][1] for i in sorted(lines))
-            result = analyze_transcript(OllamaSummary(), text, template=template)
-            check_summary(result, text)
-            if reduced:
-                result.short_summary = "From selected excerpts — " + result.short_summary
+    if settings.summary_mode == "auto" and llm is not None:
+        try:
+            result = analyze_long_transcript(llm, segments, speakers, template=template)
+            check_summary(result, "\n".join(build_transcript_lines(segments, speakers)))
             return result, False, None
-    except UnsupportedClaim:
-        warning = "The generated summary contained an unsupported detail. Showing transcript highlights."
-    except LLMError:
-        logger.warning("Summary model unavailable or invalid. Using local transcript excerpts.")
-        warning = "AI analysis failed. Showing local transcript excerpts instead."
-    rows, selected = excerpts or ranked_excerpts(segments, speakers)
+        except UnsupportedClaim:
+            warning = "The generated summary contained an unsupported detail."
+        except LLMError:
+            warning = "AI analysis failed."
+        logger.warning("%s Using local transcript highlights.", warning)
+    rows, selected = ranked_excerpts(segments, speakers, template=template)
     short = " … ".join(rows[i][0] for i in sorted(selected[:2]))
     details = [rows[i][1] for i in sorted(selected[:7])]
     return MeetingAnalysis(short_summary="Transcript highlights — " + short,
                            detailed_summary="\n\n".join(details)), True, warning
 
 
-def _apply_analysis(db: Session, rec: Recording, analysis, speakers: dict[str, str], *, extractive=False) -> None:  # noqa: ARG001
+def _apply_analysis(db: Session, rec: Recording, analysis: MeetingAnalysis, *, extractive: bool) -> None:
     summary = db.scalars(select_summary(rec.id)).first()
     if summary is None:
         summary = MeetingSummary(recording_id=rec.id)
@@ -162,10 +144,20 @@ def _apply_analysis(db: Session, rec: Recording, analysis, speakers: dict[str, s
     if extractive:
         return  # Excerpts contain no task predictions. Preserve existing tasks.
 
-    # Replace auto-extracted action items on (re)processing.
-    db.execute(delete(ActionItem).where(ActionItem.recording_id == rec.id))
+    # The existing schema does not distinguish user-created tasks from extracted ones.
+    # Keep edited/completed tasks intact and add only new title/owner pairs.
+    def task_key(title, owner):
+        return (" ".join(title.split()).casefold(), (owner or "")[:200].strip().casefold())
+
+    seen = {task_key(title, owner) for title, owner in db.execute(
+        select(ActionItem.title, ActionItem.assigned_to).where(ActionItem.recording_id == rec.id)
+    )}
     max_time = max((s.end_time for s in rec.segments), default=None)
     for item in analysis.action_items:
+        key = task_key(item.title[:300], item.assigned_to)
+        if key in seen:
+            continue
+        seen.add(key)
         stamp = item.source_timestamp
         if stamp is not None and max_time is not None and stamp > max_time:
             stamp = None
@@ -174,8 +166,8 @@ def _apply_analysis(db: Session, rec: Recording, analysis, speakers: dict[str, s
                 recording_id=rec.id,
                 title=item.title[:300],
                 description=item.description,
-                assigned_to=item.assigned_to,
-                deadline=item.deadline,
+                assigned_to=item.assigned_to[:200] if item.assigned_to else None,
+                deadline=item.deadline[:120] if item.deadline else None,
                 priority=item.priority,
                 status="pending",
                 source_timestamp=stamp,
@@ -534,7 +526,7 @@ def _process(
                         analysis, extractive, warning = analysis_fut.result()
                         if warning:
                             warnings.append(warning)
-                        _apply_analysis(db, rec, analysis, speakers_map, extractive=extractive)
+                        _apply_analysis(db, rec, analysis, extractive=extractive)
                     except LLMError as exc:
                         logger.warning("Analysis failed for %s: %s", recording_id, exc)
                         warnings.append(f"AI analysis failed: {exc}")
@@ -580,7 +572,9 @@ def analyze_existing_recording(
             except EmbeddingError as exc:
                 logger.warning("Embedding refresh skipped: %s", exc)
 
-    _apply_analysis(db, rec, analysis, speakers_map, extractive=extractive)
+    if warning and rec.summary is not None:
+        raise LLMError(f"{warning} Your saved summary and tasks were kept.")
+    _apply_analysis(db, rec, analysis, extractive=extractive)
     rec.word_count = compute_word_count(segments)
     rec.error = warning
     db.commit()

@@ -70,9 +70,9 @@ Notes:
   `WHISPER_COMPUTE_TYPE=float16` (or `int8_float16` on a 4 GB GPU). Resource needs and the full
   checklist are in [ACCURACY.md](ACCURACY.md#switching-to-large-v3-on-a-gpu-host).
 - LLM settings accept any OpenAI-compatible endpoint via `LLM_BASE_URL` + `LLM_API_KEY` (or
-  `OPENAI_BASE_URL` + `OPENAI_API_KEY`): e.g. `https://api.groq.com/openai/v1`, OpenRouter, Gemini,
-  or `http://<ollama>:11434/v1`. Setting custom LLM endpoints will not break `EMBEDDING_PROVIDER=auto`;
-  for zero-PyTorch local semantic search, set `EMBEDDING_PROVIDER=onnx`.
+  `OPENAI_BASE_URL` + `OPENAI_API_KEY` for a shared endpoint). With no provider Audix
+  generates local highlights. `SUMMARY_MODE=extractive` always uses quotes for summaries.
+  For local semantic search without PyTorch, set `EMBEDDING_PROVIDER=onnx`.
 - long audio runs in background threads (2 workers per instance). Increase workers / move to a job
   queue for heavier load.
 
@@ -126,7 +126,7 @@ and `WHISPER_COMPUTE_TYPE=float16` (see [ACCURACY.md](ACCURACY.md#switching-to-l
 | Storage | `STORAGE_BACKEND`, `UPLOAD_DIR`, `MAX_UPLOAD_MB` |
 | Supabase | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, `SUPABASE_STORAGE_BUCKET` |
 | Speech | `WHISPER_PROVIDER`, `WHISPER_MODEL`, `WHISPER_LIVE_MODEL`, `WHISPER_LANGUAGE`, `WHISPER_DEVICE`, `WHISPER_COMPUTE_TYPE`, `WHISPER_BEAM_SIZE`, `WHISPER_LIVE_BEAM_SIZE`, `WHISPER_CONDITION_ON_PREVIOUS_TEXT`, `WHISPER_CPU_THREADS`, `TRANSCRIPTION_MODEL`, `WHISPER_LIVE_WINDOW_SECONDS`, `WHISPER_RETRY_UNCERTAIN`, `WHISPER_VOCABULARY` |
-| LLM | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_TEMPERATURE` |
+| LLM | `SUMMARY_MODE`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_TEMPERATURE` |
 | Embeddings | `EMBEDDING_PROVIDER` (`auto` / `openai` / `onnx` / `sentence_transformers` / `none`), `EMBEDDING_API_KEY`, `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `ONNX_EMBEDDING_MODEL`, `SENTENCE_TRANSFORMER_MODEL` |
 | Diarization | `DIARIZATION_PROVIDER`, `HUGGINGFACE_TOKEN`, `PYANNOTE_MODEL`, `MAX_SPEAKERS`, `PARALLEL_DIARIZATION` |
 | Processing | `AUDIO_ADAPTIVE`, `AUDIO_PREPROCESS`, `AUDIO_DENOISE`, `ENABLE_LLM_PROOFREAD`, `SYNC_PROCESSING` (tests only) |

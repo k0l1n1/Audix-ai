@@ -10,6 +10,9 @@ export type TabProps = {
   onSeek: SeekFn;
 };
 
+// Older recordings also carry this marker in their saved summary.
+export const highlightPrefix = "Transcript highlights — ";
+
 export type ExportFormat = "txt" | "pdf" | "docx" | "srt" | "json" | "csv";
 
 export function speakerNameMap(rec: RecordingDetail): Record<string, string> {

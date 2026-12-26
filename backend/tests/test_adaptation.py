@@ -179,7 +179,7 @@ def test_interrupted_eval_preserves_finished_clips(tmp_path, monkeypatch):
     assert not partial.exists()
 
 
-def test_accuracy_launcher_keeps_inference_local():
+def test_accuracy_launcher_preserves_provider_configuration():
     from scripts.start_accuracy import profile
     from app.core.config import Settings
     from app.services.transcription.faster_whisper_provider import resolve_language
@@ -187,7 +187,8 @@ def test_accuracy_launcher_keeps_inference_local():
     for english in (True, False):
         values = profile(english)
         config = Settings(**{k.lower(): v for k, v in values.items()})
-        assert config.summary_mode == "ollama" and not config.llm_is_configured
+        assert not any(k.startswith(("SUMMARY_", "LLM_", "EMBEDDING_")) for k in values)
+        assert config.whisper_provider == "faster_whisper"
         assert config.whisper_model == TURBO and config.whisper_beam_size == 3
         assert config.whisper_live_window_seconds == 8
         assert resolve_language(config.whisper_model, None, config.whisper_language) == ("en" if english else None)

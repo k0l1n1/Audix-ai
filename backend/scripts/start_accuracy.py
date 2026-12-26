@@ -25,11 +25,6 @@ def profile(english: bool = False) -> dict[str, str]:
         "AUDIO_PREPROCESS": "true",
         "AUDIO_DENOISE": "false",
         "AUDIO_ADAPTIVE": "false",
-        "SUMMARY_MODE": "ollama",
-        "OLLAMA_SUMMARY_HOST": "127.0.0.1",
-        "OLLAMA_SUMMARY_MODEL": "qwen3:8b",
-        "LLM_PROVIDER": "none",
-        "EMBEDDING_PROVIDER": "none",
     }
 
 

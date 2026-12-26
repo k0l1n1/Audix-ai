@@ -57,14 +57,12 @@ and beam 3 for Turbo. Results marked prior use the previous run on the identical
 For non-English speech see [the multilingual results](TURBO.md). Automatic Hindi
 detection regressed with Turbo and Malayalam still needs careful review.
 
-## Local summary checks
+## Summary checks
 
-The launcher uses the existing local Ollama service and qwen3:8b model. Install the
-model separately if needed. From the backend folder, run `py scripts/check_audix_summary.py`
-to review three synthetic examples. The local prompt asks for exact names and quantities.
-If generated text introduces an unrecognized amount, unknown assignee or unsupported
-approval, Audix shows transcript highlights. These checks are conservative heuristics.
-English approval patterns can miss paraphrases or reject translations. A name or amount
-appearing in the source cannot establish that the model attached it to the right task.
-Long local prompts use selected excerpts. Review important commitments against the audio.
-The tests used simulated model responses. We have no measured Qwen3 summary accuracy.
+The speech profile respects the configured summary mode. See the [setup guide](../README.md#summary-settings).
+The recording pipeline checks provider output for unsupported numeric amounts, unrecognized
+assignees and English approval language before saving structured results. These heuristics
+can miss paraphrases and reject translated or reformatted details. A name or amount in
+the source cannot establish that it was attached to the correct task. Check critical
+details against audio. The regression suite uses simulated provider responses and real
+local excerpt selection. No provider accuracy score was measured.

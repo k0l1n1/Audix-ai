@@ -97,37 +97,44 @@ cd backend
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-### Summaries without API keys
+### Summary settings
 
-With no key or general model configured, Audix tries Qwen3 8B on the backend machine.
-If Ollama is unavailable, it generates timestamped transcript highlights locally using TextRank.
-This also works on **Regenerate summary** after editing a transcript.
+With no model credentials, Audix selects up to seven timestamped quotes in the original
+language, using sentence similarity and cues for decisions, deadlines and follow-ups.
+Open **Summary** and select a timestamp to play the corresponding audio. The first two
+top-ranked quotes form the overview. This works without a separate model server or API key.
+English keywords from the selected meeting template also affect the ranking. Other languages still use similarity and coverage.
 
-1. Install [Ollama](https://ollama.com/download) on the machine running the backend.
-2. Start Ollama and run `ollama pull qwen3:8b` once. Check the model with `ollama list`.
-3. To keep summary requests local even with an existing cloud key, set these backend values
-   in `.env` and restart the backend.
+For structured reports, decisions and automatic action items, configure an OpenAI-compatible
+service in the private backend environment. Transcript text, speaker names and timestamps
+are sent to that provider and usage may incur charges. Keep keys out of the frontend.
 
 ```dotenv
-SUMMARY_MODE=ollama
-OLLAMA_SUMMARY_MODEL=qwen3:8b
-OLLAMA_SUMMARY_HOST=127.0.0.1
+SUMMARY_MODE=auto
+LLM_PROVIDER=openai
+LLM_BASE_URL=https://api.openai.com/v1
+LLM_MODEL=gpt-4o-mini
+LLM_API_KEY=
 ```
 
-Use `host.docker.internal` for a container with a reachable Docker host. A remote Render
-backend cannot reach Ollama on your laptop via localhost. For small servers choose
-`SUMMARY_MODE=extractive` to skip model calls entirely. The fallback selects original sentences
-in chronological order. It preserves existing tasks and does not infer decisions or owners.
-Regeneration replaces the previous summary. Long local inputs over 4,400 UTF-8 bytes use
-ranked excerpts to fit the model context and are labelled accordingly. Review the transcript
-for details that may have been omitted.
+Fill in the key locally. A blank `LLM_API_KEY` disables inheritance. Omit that line if an
+existing `OPENAI_API_KEY` should serve the same endpoint. A different provider needs its own
+key. Set `SUMMARY_MODE=extractive` to select quotes even when a provider is configured.
+To keep other AI features local, also use `LLM_PROVIDER=none`, `EMBEDDING_PROVIDER=none`
+and `WHISPER_PROVIDER=faster_whisper`. Storage and authentication have separate settings.
 
-The default `SUMMARY_MODE=auto` keeps an existing configured language model first.
-If none is configured, it tries local Ollama unless `LLM_PROVIDER=none` or `off`.
-Provider errors fall back to highlights. The native Ollama integration is for summaries only.
-Translation, chat, embeddings and transcription have separate settings. For a fully local
-setup use local transcription, `LLM_PROVIDER=none`, `EMBEDDING_PROVIDER=none` and
-`SUMMARY_MODE=ollama`. No model weights are included in the repository.
+**Upgrading from the previous local model server**. Remove the old `OLLAMA_SUMMARY_*`
+lines and choose one of the two modes above. The retired mode maps to local highlights
+for privacy. The server reads the repository `.env` and then `backend/.env`, with process
+variables taking priority. Restart after changing settings. Check `ai.summary_mode` on
+`/api/health` for the selected route, either `provider` or `extractive`. This shows
+configuration only and makes no paid request.
+
+Long meetings are processed in overlapping sections and combined in batches of complete
+reports. If analysis fails or a claim fails a check, new recordings receive local highlights.
+A failed provider refresh preserves the previous report. **Regenerate summary** updates notes
+without replacing existing tasks. Review tasks after edits because a renamed item may appear
+as a new task. General translation, chat, embeddings and proofreading use separate settings.
 
 API docs: http://127.0.0.1:8000/docs · health: http://127.0.0.1:8000/api/health
 
@@ -206,9 +213,8 @@ py backend/scripts/start_accuracy.py
 ```
 
 This process uses multilingual Turbo int8 for uploads, eight-second live windows with
-multilingual base, local Qwen3 8B summaries and keyword search. It disables general LLM
-calls, translation, proofreading and embeddings for this session. It keeps existing storage
-and authentication settings. Run with `--check` to inspect settings without downloading models.
+multilingual base and the summary configuration above. It keeps your existing language
+model, embedding, storage and authentication settings. Run with `--check` to inspect settings without downloading models.
 See [measurements and limitations](docs/RETEST.md) before using it on a slow CPU.
 
 ### Measuring accuracy
@@ -339,8 +345,8 @@ All routes are under `/api` and require `Authorization: Bearer <token>` unless n
   speaker assignment can be edited in the UI.
 - Diarization needs pyannote.audio + a Hugging Face token. Without them VoxAI uses a single-speaker
   fallback and tells you in the recording.
-- Summaries, action items, translation and LLM chat need an LLM provider (OpenAI-compatible). The UI
-  shows a notice when no LLM is configured, and the RAG chat still returns matching excerpts.
+- Structured reports, task extraction, translation and generative chat use an OpenAI-compatible
+  provider. Without one, summaries and chat show transcript excerpts.
 - Live text is generated from overlapping windows and may refine wording; the saved recording is
   processed again in full when you stop.
 - The built-in rate limiter is in-memory (single instance) and removes stale client keys. Use Redis

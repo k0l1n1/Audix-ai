@@ -26,7 +26,7 @@ assistant — with private, per-user storage.
 │   • registry.py     chooses AI providers from env (easy to swap/mock)       │
 │   • transcription/  FasterWhisperProvider · OpenAIWhisperProvider            │
 │   • diarization/    PyannoteDiarizer · SingleSpeakerDiarizer fallback       │
-│   • llm/            OpenAICompatibleLLM (OpenAI, Groq, OpenRouter, Ollama)  │
+│   • llm/            OpenAICompatibleLLM (OpenAI, Groq, OpenRouter, vLLM)   │
 │   • embeddings/     OpenAIEmbeddingProvider · SentenceTransformerProvider   │
 │   • analysis.py     summary + decisions + action items (strict JSON schema) │
 │   • translation.py  batched segment translation, original preserved         │
@@ -122,14 +122,14 @@ Upload / live stop
      keyword retrieval instead of failing the recording
   7. Translation (if target_language is set and differs from detected language):
      batched LLM translation stored in translated_text, original_text untouched
-  8. AI analysis (single JSON-mode LLM call, validated by Pydantic):
+  8. Structured analysis (JSON validated by Pydantic) or local highlights
      short_summary, detailed_summary, topics, key_points, decisions, problems,
      open_questions, announcements, suggested_title, category, action_items
        • assigned_to / deadline are null unless explicitly stated in the transcript
        • source_timestamp = transcript line start time (seconds) or null
        • AI title applied only when the user did not provide one
   9. status = completed, progress = 100
-     warnings (e.g. "no LLM configured") are stored in recording.error and shown as
+     warnings about unavailable providers are stored in recording.error and shown as
      a non-blocking notice in the UI
       │
       ▼
@@ -214,7 +214,7 @@ with a tiny interface:
 |---|---|---|
 | Speech-to-text | `TranscriptionProvider.transcribe` | `FasterWhisperProvider`, `OpenAIWhisperProvider` |
 | Diarization | `SpeakerDiarizationProvider.diarize` | `PyannoteDiarizer`, `SingleSpeakerDiarizer` |
-| LLM | `LLMProvider.complete` | `OpenAICompatibleLLM` (OpenAI, Groq, OpenRouter, Ollama, vLLM) |
+| LLM | `LLMProvider.complete` | `OpenAICompatibleLLM` (OpenAI, Groq, OpenRouter, vLLM) |
 | Embeddings | `EmbeddingProvider.embed` | `OpenAIEmbeddingProvider`, `SentenceTransformerEmbeddingProvider` |
 
 `PipelineDeps` is injected into `run_pipeline`, which is how tests use deterministic fake providers
@@ -224,8 +224,8 @@ registering it in `registry.py`.
 Provider fallbacks are explicit, never fake:
 
 - No Hugging Face token / pyannote not installed → one speaker labelled "Speaker 1" + warning.
-- No LLM key → transcript is still produced; summary/action items are skipped with a warning; chat
-  returns retrieved excerpts.
+- Without a configured language model, the Summary tab shows ranked timestamped quotes.
+  Existing tasks are kept and chat returns retrieved excerpts.
 - Embeddings unavailable → chat uses keyword retrieval.
 - Translation needs an LLM; failures become warnings and never lose the original transcript.
 
@@ -286,7 +286,8 @@ TXT, SRT, DOCX and PDF can export the translated text instead of the original (`
 - **Python-side vector search** works on SQLite and Postgres without extra extensions; the pgvector
   index + RPC function are provided for scaling the Supabase deployment.
 - **In-memory rate limiter** suits a single instance; swap for Redis when you run several replicas.
-- **Single LLM call for the analysis** (all sections in one JSON object) keeps latency and cost low
-  and lets Pydantic validate the complete structure at once.
+- **Structured analysis** uses one request for short meetings. Longer inputs use overlapping
+  sections and successive batches of complete JSON reports. New tasks are deduplicated by
+  title and owner. Existing task statuses and manual edits survive regeneration.
 - **Live mode transcribes windows, not the final source of truth**; the stored recording is always
   re-transcribed by the full pipeline on stop, so the library transcript is consistent.

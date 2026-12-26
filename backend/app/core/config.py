@@ -4,8 +4,9 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -15,8 +16,13 @@ ROOT_DIR = BACKEND_DIR.parent
 def _is_local_url(url: str | None) -> bool:
     if not url:
         return False
-    lower = url.strip().lower()
-    return lower.startswith(("http://localhost", "http://127.0.0.1", "http://[::1]", "http://host.docker.internal"))
+    try:
+        parsed = urlsplit(url.strip())
+        return parsed.scheme in {"http", "https"} and parsed.hostname in {
+            "localhost", "127.0.0.1", "::1", "host.docker.internal",
+        }
+    except ValueError:
+        return False
 
 
 def _is_official_openai_url(url: str | None) -> bool:
@@ -101,9 +107,16 @@ class Settings(BaseSettings):
     transcription_model: str = "whisper-1"
 
     # --- LLM ---
-    summary_mode: Literal["auto", "ollama", "extractive"] = "auto"
-    ollama_summary_model: str = "qwen3:8b"
-    ollama_summary_host: Literal["127.0.0.1", "host.docker.internal"] = "127.0.0.1"
+    summary_mode: Literal["auto", "extractive"] = "auto"
+
+    @field_validator("summary_mode", mode="before")
+    @classmethod
+    def migrate_local_summary_mode(cls, value: object) -> object:
+        # Keep an old local-only choice private even if a cloud key exists for other features.
+        if isinstance(value, str) and value.strip().lower() == "ollama":
+            return "extractive"
+        return value
+
     llm_provider: str = "openai"  # openai (OpenAI-compatible) | none
     llm_api_key: str | None = None
     llm_base_url: str | None = None
@@ -159,8 +172,12 @@ class Settings(BaseSettings):
 
     @property
     def effective_llm_api_key(self) -> str:
-        raw = self.llm_api_key if self.llm_api_key is not None else self.openai_api_key
-        return (raw or "").strip()
+        if self.llm_api_key is not None:
+            return self.llm_api_key.strip()
+        shared_url = (self.openai_base_url or "https://api.openai.com/v1").strip().rstrip("/")
+        if self.llm_base_url and self.effective_llm_base_url != shared_url:
+            return ""
+        return (self.openai_api_key or "").strip()
 
     @property
     def effective_llm_base_url(self) -> str:
@@ -168,7 +185,13 @@ class Settings(BaseSettings):
 
     @property
     def llm_is_configured(self) -> bool:
-        if self.llm_provider.lower() in {"none", "off", ""}:
+        if self.llm_provider.strip().lower() in {"none", "off", "ollama", ""}:
+            return False
+        try:
+            endpoint = urlsplit(self.effective_llm_base_url)
+            if endpoint.port == 11434 or endpoint.scheme not in {"http", "https"} or not endpoint.hostname:
+                return False
+        except ValueError:
             return False
         return bool(self.effective_llm_api_key) or _is_local_url(self.llm_base_url)
 

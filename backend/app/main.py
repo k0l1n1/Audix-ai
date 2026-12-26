@@ -41,7 +41,7 @@ async def lifespan(app: FastAPI):
     except Exception:  # noqa: BLE001 - startup must continue even if recovery fails
         logger.exception("Could not recover pending recordings")
     if not settings.llm_is_configured:
-        logger.info("No general LLM configured. Keyless summaries remain available.")
+        logger.info("No language model configured. Using local transcript highlights.")
     if settings.environment != "test" and settings.whisper_provider.lower() == "faster_whisper":
         def _warm() -> None:
             try:
@@ -95,6 +95,7 @@ def create_app() -> FastAPI:
             "environment": settings.environment,
             "ai": {
                 "llm_configured": llm is not None,
+                "summary_mode": "provider" if llm and settings.summary_mode == "auto" else "extractive",
                 "llm_provider": llm.name if llm is not None else "none",
                 "llm_proofread_enabled": bool(settings.enable_llm_proofread and llm is not None),
                 "transcription_provider": settings.whisper_provider,

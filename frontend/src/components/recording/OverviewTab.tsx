@@ -19,7 +19,7 @@ import { Notice } from "@/components/Notice";
 import { ApiError, api } from "@/lib/api";
 import { formatDateTime, formatDuration, languageLabel } from "@/lib/format";
 import type { Folder, SummaryTemplate } from "@/lib/types";
-import { parseTags, speakerNameMap, type TabProps } from "./shared";
+import { highlightPrefix, parseTags, speakerNameMap, type TabProps } from "./shared";
 
 export function OverviewTab({
   rec,
@@ -85,6 +85,7 @@ export function OverviewTab({
   };
 
   const summary = rec.summary;
+  const highlights = summary?.short_summary.startsWith(highlightPrefix);
   const names = speakerNameMap(rec);
   const participants = Array.from(new Set(Object.values(names)));
   const completed = rec.action_items.filter((a) => a.status === "completed").length;
@@ -107,14 +108,14 @@ export function OverviewTab({
             {summary && (
               <span className="chip chip-gold">
                 <Sparkles className="h-3 w-3" />
-                AI summary
+                {highlights ? "Local highlights" : "AI summary"}
               </span>
             )}
           </div>
           {summary ? (
             <>
-              <p className="mt-3 text-[0.95rem] leading-relaxed text-ink">{summary.short_summary}</p>
-              <div className="mt-5 grid gap-4 sm:grid-cols-2">
+              <p className="mt-3 text-[0.95rem] leading-relaxed text-ink">{highlights ? summary.short_summary.slice(highlightPrefix.length) : summary.short_summary}</p>
+              {!highlights && <div className="mt-5 grid gap-4 sm:grid-cols-2">
                 <div className="rounded-2xl bg-paper p-4">
                   <p className="eyebrow mb-2">Decisions</p>
                   {summary.decisions.length ? (
@@ -145,16 +146,16 @@ export function OverviewTab({
                     <p className="text-sm text-faint">No unresolved questions were left.</p>
                   )}
                 </div>
-              </div>
+              </div>}
               <p className="mt-4 text-xs text-faint">
-                {rec.action_items.length} action item{rec.action_items.length === 1 ? "" : "s"} extracted ·{" "}
+                {rec.action_items.length} action item{rec.action_items.length === 1 ? "" : "s"} ·{" "}
                 {completed} completed
               </p>
             </>
           ) : (
             <p className="mt-3 text-sm leading-relaxed text-muted">
               {rec.status === "completed"
-                ? "No AI summary is available for this recording yet. Open the AI Summary tab or click Refresh AI summary below."
+                ? "Open the Summary tab to generate notes from your transcript."
                 : "The summary appears here once processing finishes."}
             </p>
           )}
@@ -283,7 +284,7 @@ export function OverviewTab({
         <section className="card p-6">
           <h2 className="section-title text-xl">Processing</h2>
           <p className="mt-2 text-sm leading-relaxed text-muted">
-            Use <strong>Refresh AI summary</strong> to regenerate insights from your edited transcript and speaker
+            Use <strong>Refresh summary</strong> to regenerate insights from your edited transcript and speaker
             names without losing edits, or re-run the full audio pipeline from scratch.
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
@@ -295,7 +296,7 @@ export function OverviewTab({
                 disabled={analyzing || reprocessing}
               >
                 {analyzing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-                {analyzing ? "Analysing…" : "Refresh AI summary"}
+                {analyzing ? "Analysing…" : "Refresh summary"}
               </button>
             )}
             <button type="button" className="btn btn-ghost" onClick={onReprocess} disabled={reprocessing || analyzing}>

@@ -228,3 +228,30 @@ def test_regenerate_without_model_preserves_tasks(client, auth, wav_bytes, no_ff
     detail = response.json()
     assert detail["summary"]["short_summary"].startswith("Transcript highlights")
     assert detail["action_items"] == before["action_items"] != []
+
+
+def test_refresh_preserves_completed_and_manual_tasks(client, auth, wav_bytes, no_ffmpeg, monkeypatch):
+    rid = _create_recording(client, auth, wav_bytes)
+    run_pipeline(rid, deps=_deps())
+    before = client.get(f"/api/recordings/{rid}", headers=auth).json()
+    task_id = before["action_items"][0]["id"]
+    client.patch(f"/api/action-items/{task_id}", headers=auth, json={"status": "completed"})
+    manual = client.post(f"/api/recordings/{rid}/action-items", headers=auth, json={"title": "My private note"}).json()
+    monkeypatch.setattr("app.api.routes.recordings.get_llm", lambda: FakeLLM())
+    res = client.post(f"/api/recordings/{rid}/analyze", headers=auth, json={})
+    tasks = {t["id"]: t for t in res.json()["action_items"]}
+    assert len(tasks) == 3
+    assert tasks[task_id]["status"] == "completed"
+    assert tasks[manual["id"]]["title"] == "My private note"
+
+
+def test_invalid_refresh_retains_saved_report(client, auth, wav_bytes, no_ffmpeg, monkeypatch):
+    rid = _create_recording(client, auth, wav_bytes)
+    run_pipeline(rid, deps=_deps())
+    before = client.get(f"/api/recordings/{rid}", headers=auth).json()
+    monkeypatch.setattr("app.api.routes.recordings.get_llm", lambda: FakeLLM(analysis={}))
+    res = client.post(f"/api/recordings/{rid}/analyze", headers=auth, json={})
+    assert res.status_code == 503
+    after = client.get(f"/api/recordings/{rid}", headers=auth).json()
+    assert after["summary"] == before["summary"]
+    assert after["action_items"] == before["action_items"]

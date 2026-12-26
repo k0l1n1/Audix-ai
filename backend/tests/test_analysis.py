@@ -100,3 +100,28 @@ def test_timestamp_and_language_helpers():
     assert same_language("en", "Hindi") is False
     assert same_language("ml", "Malayalam") is True
     assert same_language(None, "English") is False
+
+
+def test_synthesis_batches_complete_json_without_losing_the_last_report(monkeypatch):
+    import json
+    from app.services import analysis
+
+    monkeypatch.setattr(analysis, "MAX_TRANSCRIPT_CHARS", 1100)
+    class CombiningModel:
+        def complete(self, *, system, user, **kwargs):
+            assert len(user) <= analysis.MAX_TRANSCRIPT_CHARS
+            parts = json.loads(user.split("PART ANALYSES:\n")[1])
+            return json.dumps({"short_summary": "Combined", "decisions": [
+                decision for part in parts for decision in part["decisions"]
+            ]})
+
+    partials = [MeetingAnalysis(short_summary="Summary " * 25, decisions=[str(i)]) for i in range(11)]
+    result = analysis._synthesize(CombiningModel(), partials, "general")
+    assert result.decisions == [str(i) for i in range(11)]
+
+
+def test_long_pasted_segment_stays_in_budget():
+    from app.services.analysis import _split_lines_into_chunks
+    chunks = _split_lines_into_chunks(["opening", "a" * 800, "last"], chunk_chars=130)
+    assert all(len(c) <= 130 for c in chunks)
+    assert chunks[0] == "opening" and chunks[-1].endswith("last")

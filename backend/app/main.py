@@ -23,6 +23,23 @@ from app.services.registry import get_diarizer, get_embedder, get_llm
 from app.services.transcription.base import TranscriptionError
 from app.storage.base import StorageError
 
+class _PrivateRequestLog(logging.Filter):
+    """Keep URL query data out of Uvicorn HTTP and WebSocket request logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # Keep the argument tuple intact for Uvicorn's AccessFormatter.
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                arg.partition("?")[0] if isinstance(arg, str) and arg.startswith("/") else arg
+                for arg in record.args
+            )
+        return True
+
+
+for name in ("uvicorn.access", "uvicorn.error"):
+    logging.getLogger(name).addFilter(_PrivateRequestLog())
+
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("voxai")
 

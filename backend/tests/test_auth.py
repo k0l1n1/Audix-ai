@@ -120,3 +120,18 @@ def test_development_uses_ephemeral_secrets_and_deployments_require_configuratio
     for secret in ("", "replace-with-a-long-random-string", "short-key"):
         with pytest.raises(ValueError, match="JWT_SECRET"):
             Settings(environment=" Production ", jwt_secret=secret)
+
+
+def test_request_logs_omit_query_data():
+    import logging
+
+    from app.main import _PrivateRequestLog
+
+    for name, pattern, args in [
+        ("uvicorn.access", '%s - "%s %s HTTP/%s" %d', ("host", "GET", "/audio?token=test", "1.1", 206)),
+        ("uvicorn.error", '%s - "WebSocket %s"', ("host", "/ws?token=test&title=private")),
+    ]:
+        record = logging.LogRecord(name, logging.INFO, "", 0, pattern, args, None)
+        assert _PrivateRequestLog().filter(record)
+        assert "?" not in record.getMessage()
+        assert "/" in record.getMessage()

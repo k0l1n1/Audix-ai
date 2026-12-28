@@ -35,10 +35,10 @@ export function Notice({
 }) {
   const config = TONES[tone];
   return (
-    <div className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-sm ${config.box} ${className}`} role="status">
+    <div className={`flex flex-wrap items-start gap-2.5 rounded-xl border px-3.5 py-3 text-sm ${config.box} ${className}`} role={tone === "error" ? "alert" : "status"}>
       <span className="mt-0.5">{config.icon}</span>
       <div className="min-w-0 flex-1 leading-relaxed">{children}</div>
-      {action && <div className="shrink-0">{action}</div>}
+      {action && <div className="w-full sm:w-auto">{action}</div>}
     </div>
   );
 }

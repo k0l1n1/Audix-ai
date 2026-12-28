@@ -713,7 +713,6 @@ function RecorderSession({ userId }: { userId: string }) {
     if (!recoverySession) return;
     setRecovering(true);
     const blob = new Blob(recoverySession.chunks, { type: recoverySession.mimeType || "audio/webm" });
-    setRecoverySession(null);
     await uploadBlob(blob, {
       title: recoverySession.title,
       language: recoverySession.language,
@@ -804,12 +803,12 @@ function RecorderSession({ userId }: { userId: string }) {
         }
       />
 
-      {recoverySession && phase === "idle" && (
+      {recoverySession && (phase === "idle" || phase === "error") && (
         <Notice
           tone="warning"
           className="mb-5"
           action={
-            <span className="flex gap-2">
+            <span className="flex flex-wrap gap-2">
               <button type="button" className="btn btn-gold btn-sm" onClick={() => void recoverUnsaved()} disabled={recovering}>
                 {recovering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
                 Upload recovered audio
@@ -863,7 +862,7 @@ function RecorderSession({ userId }: { userId: string }) {
 
           <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5">
             {(phase === "idle" || phase === "error") && (
-              <button type="button" className="btn btn-gold px-7 py-3 text-[0.95rem]" onClick={() => void start()}>
+              <button type="button" className="btn btn-gold px-7 py-3 text-[0.95rem]" disabled={!!recoverySession || !!recordedBlobRef.current} onClick={() => void start()}>
                 <Mic className="h-4 w-4" />
                 Start recording
               </button>
@@ -921,7 +920,7 @@ function RecorderSession({ userId }: { userId: string }) {
               tone="error"
               className="mt-5"
               action={
-                <span className="flex gap-1.5">
+                <span className="flex flex-wrap gap-1.5">
                   {recordedBlobRef.current && (
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => recordedBlobRef.current && void uploadBlob(recordedBlobRef.current)}>
                       <RotateCcw className="h-3.5 w-3.5" />

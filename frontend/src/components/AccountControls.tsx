@@ -50,7 +50,7 @@ export function AccountControls() {
       <h2 className="section-title">Account and privacy</h2>
       <p className="text-sm leading-relaxed text-muted">
         Download your account data, transcripts, tasks and chat history as JSON.
-        Audio files are separate. <Link href="/privacy" className="link">Privacy and consent</Link>
+        Audio files are separate. <Link href="/privacy" className="link underline">Privacy and consent</Link>
       </p>
       {error && !confirming && <Notice tone="error">{error}</Notice>}
       <div className="flex flex-wrap gap-3">

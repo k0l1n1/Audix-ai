@@ -27,7 +27,6 @@ export default function LoginPage() {
     setBusy(true);
     try {
       await login(email.trim(), password);
-      router.push("/dashboard");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Sign in failed. Try again.");
       setBusy(false);
@@ -47,7 +46,7 @@ export default function LoginPage() {
         </>
       }
     >
-      <form onSubmit={submit} className="space-y-4" noValidate>
+      <form onSubmit={submit} className="space-y-4">
         {error && <Notice tone="error">{error}</Notice>}
         <div>
           <label className="label" htmlFor="login-email">

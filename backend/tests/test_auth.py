@@ -88,3 +88,50 @@ def test_account_delete_removes_data(client, auth, wav_bytes):
     upload_recording(client, auth, wav_bytes)
     assert client.delete("/api/auth/account", headers=auth).status_code == 200
     assert client.get("/api/auth/me", headers=auth).status_code == 401
+
+
+def test_export_preserves_chat_and_citations(client, auth, other_auth, wav_bytes):
+    from app.db.database import SessionLocal
+    from app.db.models import ConversationMessage
+
+    recording = upload_recording(client, auth, wav_bytes)
+    with SessionLocal() as db:
+        db.add(ConversationMessage(
+            recording_id=recording["id"], role="assistant",
+            content="Pilot plan", citations=[{"start": 3}],
+        ))
+        db.commit()
+    export = client.get("/api/auth/export", headers=auth).json()
+    message, = export["recordings"][0]["messages"]
+    assert message["content"] == "Pilot plan"
+    assert message["citations"] == [{"start": 3}]
+    assert "Pilot plan" not in client.get("/api/auth/export", headers=other_auth).text
+
+
+def test_development_uses_ephemeral_secrets_and_deployments_require_configuration():
+    import pytest
+
+    from app.core.config import Settings
+
+    def local():
+        return Settings(environment="development", jwt_secret="dev-secret-change-me")
+
+    assert local().jwt_secret != local().jwt_secret
+    for secret in ("", "replace-with-a-long-random-string", "short-key"):
+        with pytest.raises(ValueError, match="JWT_SECRET"):
+            Settings(environment=" Production ", jwt_secret=secret)
+
+
+def test_request_logs_omit_query_data():
+    import logging
+
+    from app.main import _PrivateRequestLog
+
+    for name, pattern, args in [
+        ("uvicorn.access", '%s - "%s %s HTTP/%s" %d', ("host", "GET", "/audio?token=test", "1.1", 206)),
+        ("uvicorn.error", '%s - "WebSocket %s"', ("host", "/ws?token=test&title=private")),
+    ]:
+        record = logging.LogRecord(name, logging.INFO, "", 0, pattern, args, None)
+        assert _PrivateRequestLog().filter(record)
+        assert "?" not in record.getMessage()
+        assert "/" in record.getMessage()

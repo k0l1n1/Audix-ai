@@ -223,9 +223,9 @@ export function TranscriptTab({
             <span>Translate this transcript into another language. The original stays next to the translation.</span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <select
-            className="input w-auto"
+            className="input w-full sm:w-auto"
             value={translateTo}
             onChange={(e) => setTranslateTo(e.target.value)}
             aria-label="Translation language"
@@ -335,7 +335,7 @@ export function TranscriptTab({
                   </div>
                 </div>
               ) : (
-                <div className="flex items-start gap-3">
+                <div className="flex flex-wrap items-start gap-3">
                   <button
                     type="button"
                     onClick={() => onSeek(segment.start_time)}
@@ -348,7 +348,7 @@ export function TranscriptTab({
                     <button
                       type="button"
                       onClick={() => onSeek(segment.start_time)}
-                      className="block w-full cursor-pointer text-left"
+                      className="block w-full cursor-pointer break-words text-left"
                     >
                       <span className="mr-2 text-[0.78rem] font-semibold text-ink">{speaker}</span>
                       <span className="text-sm leading-relaxed text-ink">{segment.original_text}</span>
@@ -374,7 +374,7 @@ export function TranscriptTab({
                       </details>
                     )}
                   </div>
-                  <div className="flex shrink-0 items-center gap-0.5 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+                  <div className="flex w-full justify-end items-center gap-0.5 sm:w-auto opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
                     <button
                       type="button"
                       className="btn btn-subtle btn-sm btn-icon"

@@ -32,7 +32,6 @@ export default function SignupPage() {
     setBusy(true);
     try {
       await register(email.trim(), password, fullName.trim());
-      router.push("/dashboard");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not create the account. Try again.");
       setBusy(false);
@@ -52,7 +51,7 @@ export default function SignupPage() {
         </>
       }
     >
-      <form onSubmit={submit} className="space-y-4" noValidate>
+      <form onSubmit={submit} className="space-y-4">
         {error && <Notice tone="error">{error}</Notice>}
         <div>
           <label className="label" htmlFor="signup-name">
@@ -94,6 +93,7 @@ export default function SignupPage() {
             autoComplete="new-password"
             required
             minLength={8}
+            maxLength={128}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="At least 8 characters"

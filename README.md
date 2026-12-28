@@ -157,10 +157,25 @@ cd backend
 # ../.venv/bin/python -m pytest          # macOS/Linux
 ```
 
-80 backend tests cover auth, sign-in throttling, ownership isolation, uploads, the full pipeline,
+The backend tests cover auth, sign-in throttling, ownership isolation, uploads, the full pipeline,
 fallbacks, RAG chat, exports, transcript/speaker/action-item editing, live WebSocket streaming,
 library tag pagination, restart recovery, the rate limiter and word error rate scoring. They use fake
 AI providers, so they need no network and no model downloads.
+
+Run the browser checks from the repository root with the following commands.
+
+```bash
+cd frontend
+npm ci
+npm run typecheck
+npm run build
+npx playwright install chromium
+npm run test:browser
+```
+
+Playwright starts a production server on port 3100 and checks the public pages, recorder layout,
+dialog focus and accessibility at phone and desktop widths. The recorder test supplies mock
+account and health responses. Set `CHROMIUM_PATH` to use an installed Chromium binary.
 
 ---
 
@@ -171,7 +186,7 @@ All settings live in environment variables (see [`.env.example`](.env.example)).
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATABASE_URL` | SQLite file in `backend/data/` | Use `postgresql+psycopg://…` for Supabase Postgres |
-| `JWT_SECRET` | dev value | **Change in production** (the app refuses to start in production with the default) |
+| `JWT_SECRET` | random per process in development | Set a strong random value of at least 32 bytes outside development and test. Configure a stable value to keep sessions across restarts or share them between workers. |
 | `FRONTEND_ORIGIN` | `http://localhost:3000` | CORS origin |
 | `STORAGE_BACKEND` | `local` | `local` or `supabase` |
 | `UPLOAD_DIR` | `backend/data/uploads` | Local audio folder |
@@ -336,6 +351,14 @@ All routes are under `/api` and require `Authorization: Bearer <token>` unless n
 
 - Audio is private by default. Recordings are served only through authenticated endpoints; VoxAI
   never makes them publicly accessible.
+- The audio player, event stream and live WebSocket use credentials in URLs. Use HTTPS and
+  WSS, and exclude query strings from proxy logs and monitoring. Uvicorn request logs omit queries.
+- Live recovery audio is stored in this browser by account. Earlier unscoped backups have no
+  recorded owner and stay in browser storage until site data is cleared. Clearing site data
+  removes all unsaved backups on that browser profile.
+- The dashboard exports account data as JSON. Download audio separately from each recording.
+  If storage fails partway through account deletion, some audio may already be gone. Retry
+  deletion to remove the remaining files and account records.
 - The public page `/privacy` explains what is stored, who processes it and the controls you have.
 - The live screen clearly states when recording is active and asks users to get consent from every
   participant. The browser also warns before leaving an active session.

@@ -7,7 +7,6 @@ import { useRouter } from "next/navigation";
 import {
   AudioLines,
   Bookmark,
-  Circle,
   Languages,
   Loader2,
   Mic,
@@ -22,6 +21,7 @@ import {
 import { AppShell } from "@/components/AppShell";
 import { Notice } from "@/components/Notice";
 import { PageHeader } from "@/components/PageHeader";
+import { useAuth } from "@/lib/auth";
 import { Waveform } from "@/components/Waveform";
 import { ApiError, WS_URL, api, tokenStore } from "@/lib/api";
 import { LANGUAGES, TARGET_LANGUAGES, formatClock, languageLabel } from "@/lib/format";
@@ -134,14 +134,14 @@ const LiveMeterAndClock = forwardRef<MeterHandle, { phase: Phase; micLabel: stri
 
     return (
       <>
-        <div className="mt-6">
+        <div className="mt-2 sm:mt-6">
           <Waveform levels={levels} active={phase === "recording"} bars={BARS} />
         </div>
-        <div className="mt-5 text-center">
+        <div className="mt-2 text-center sm:mt-5">
           <p className="font-display text-6xl leading-none tracking-tight tabular-nums text-ink" aria-live="off">
             {formatClock(elapsedMs / 1000)}
           </p>
-          <p className="mt-3 truncate text-xs text-muted">
+          <p className="mt-3 break-words text-xs leading-relaxed text-muted">
             {micLabel ? `Microphone: ${micLabel}` : "Microphone is off"}
             <span className="mx-2 text-faint">·</span>
             <Users className="mr-1 inline h-3 w-3 text-faint" />
@@ -164,15 +164,16 @@ const LiveTranscriptPanel = memo(function LiveTranscriptPanel({
   phase: Phase;
   languageDisplay: string;
 }) {
-  const endRef = useRef<HTMLDivElement | null>(null);
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const panel = transcriptRef.current;
+    if (panel) panel.scrollTop = panel.scrollHeight;
   }, [segments]);
 
   return (
-    <section className="card flex min-h-[420px] flex-col p-6">
-      <div className="flex items-center justify-between gap-3">
+    <section className="card flex min-h-[420px] min-w-0 flex-col p-4 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="section-title text-xl">Live transcript</h2>
           <p className="mt-1 text-xs text-muted">
@@ -197,7 +198,7 @@ const LiveTranscriptPanel = memo(function LiveTranscriptPanel({
         </div>
       )}
 
-      <div className="scroll-slim mt-4 max-h-[430px] min-h-[260px] flex-1 space-y-1.5 overflow-y-auto pr-1">
+      <div ref={transcriptRef} className="scroll-slim mt-4 max-h-[430px] min-h-[260px] flex-1 space-y-1.5 overflow-y-auto pr-1">
         {segments.length === 0 ? (
           <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-paper px-6 text-center">
             <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gold-soft text-gold-strong">
@@ -233,7 +234,6 @@ const LiveTranscriptPanel = memo(function LiveTranscriptPanel({
             </div>
           ))
         )}
-        <div ref={endRef} />
       </div>
 
       {phase === "paused" && (
@@ -256,6 +256,11 @@ export default function LivePage() {
 }
 
 function LiveRecorder() {
+  const { user } = useAuth();
+  return user ? <RecorderSession key={user.id} userId={user.id} /> : null;
+}
+
+function RecorderSession({ userId }: { userId: string }) {
   const router = useRouter();
 
   const [phase, setPhase] = useState<Phase>("idle");
@@ -322,12 +327,12 @@ function LiveRecorder() {
     LiveCapture.listMicrophones()
       .then(setDevices)
       .catch(() => undefined);
-    loadLiveBackup()
+    loadLiveBackup(userId)
       .then((backup) => {
         if (backup) setRecoverySession(backup);
       })
       .catch(() => undefined);
-  }, []);
+  }, [userId]);
 
   // Warn before leaving while recording.
   useEffect(() => {
@@ -566,7 +571,7 @@ function LiveRecorder() {
       },
       onLevel: (lvl) => meterRef.current?.pushLevel(lvl),
       onChunk: (chunk) => {
-        void appendLiveBackupChunk(chunk);
+        void appendLiveBackupChunk(userId, chunk);
       },
       onRecorderError: (message) => setWarning(message),
     });
@@ -584,7 +589,7 @@ function LiveRecorder() {
     activeRef.current = true;
     setRecoverySession(null);
     void refreshDevices();
-    void startLiveBackup({
+    void startLiveBackup(userId, {
       mimeType: capture.recorderMime || "audio/webm",
       title: title.trim(),
       language,
@@ -637,7 +642,7 @@ function LiveRecorder() {
         targetLanguage: chosenTarget || undefined,
         initialPrompt: initialPrompt.trim() || undefined,
       });
-      await clearLiveBackup();
+      await clearLiveBackup(userId);
       if (segmentsRef.current.length > 0 && typeof window !== "undefined") {
         try {
           window.sessionStorage.setItem(
@@ -707,7 +712,6 @@ function LiveRecorder() {
     if (!recoverySession) return;
     setRecovering(true);
     const blob = new Blob(recoverySession.chunks, { type: recoverySession.mimeType || "audio/webm" });
-    setRecoverySession(null);
     await uploadBlob(blob, {
       title: recoverySession.title,
       language: recoverySession.language,
@@ -718,13 +722,13 @@ function LiveRecorder() {
   };
 
   const discardBackup = async () => {
-    await clearLiveBackup();
+    await clearLiveBackup(userId);
     setRecoverySession(null);
   };
 
   const discard = () => {
     void abortRecording().then(() => {
-      void clearLiveBackup();
+      void clearLiveBackup(userId);
       setError(null);
       setPhase("idle");
     });
@@ -766,7 +770,7 @@ function LiveRecorder() {
   }, [phase]);
 
   const wsLabel: Record<WsStatus, string> = {
-    closed: "Offline",
+    closed: active ? "Offline" : "Standby",
     connecting: "Connecting…",
     open: "Live",
     reconnecting: "Reconnecting…",
@@ -774,8 +778,8 @@ function LiveRecorder() {
 
   const diarizationNote =
     health && (health.ai.diarization_active === false || health.ai.diarization_provider.toLowerCase() === "none")
-      ? "Speaker detection: single speaker (pyannote not configured)"
-      : "Speaker detection: runs after you stop";
+      ? "Single speaker mode"
+      : "Speakers are identified after you stop";
 
   const languageDisplay =
     language !== "auto"
@@ -789,21 +793,15 @@ function LiveRecorder() {
       <PageHeader
         eyebrow="Live session"
         title="Capture a conversation"
-        subtitle="VoxAI listens in short overlapping windows, writes the transcript as you speak, then runs speaker detection, summaries and action items when you stop."
-        actions={
-          <span className="chip chip-gold">
-            <Circle className={`h-2 w-2 fill-current ${phase === "recording" ? "animate-pulse-dot" : ""}`} />
-            {statusText}
-          </span>
-        }
+        subtitle="Read the transcript as you speak. Stop to save and analyse the recording."
       />
 
-      {recoverySession && phase === "idle" && (
+      {recoverySession && (phase === "idle" || phase === "error") && (
         <Notice
           tone="warning"
           className="mb-5"
           action={
-            <span className="flex gap-2">
+            <span className="flex flex-wrap gap-2">
               <button type="button" className="btn btn-gold btn-sm" onClick={() => void recoverUnsaved()} disabled={recovering}>
                 {recovering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
                 Upload recovered audio
@@ -821,21 +819,19 @@ function LiveRecorder() {
 
       {phase === "recording" || phase === "paused" ? (
         <Notice tone="warning" className="mb-5">
-          <span className="font-semibold">Recording in progress.</span> Make sure everyone in the conversation knows
-          it is being recorded. Press <kbd className="rounded bg-white/70 px-1.5 py-0.5 text-[0.7rem]">B</kbd> to
+          <span className="font-semibold">{phase === "paused" ? "Recording paused." : "Recording in progress."}</span> Record only with consent. Press <kbd className="rounded bg-white/70 px-1.5 py-0.5 text-[0.7rem]">B</kbd> to
           bookmark a key moment.
         </Notice>
       ) : (
         <Notice tone="info" className="mb-5">
-          VoxAI shows a clear recording indicator whenever the microphone is on. Audio is buffered locally in IndexedDB
-          as a crash safeguard until uploaded.
+          Get everyone’s consent before recording. This browser keeps a recovery copy until upload.
         </Notice>
       )}
 
-      <div className="grid gap-5 lg:grid-cols-[1.05fr_0.95fr]">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
         {/* Capture card */}
-        <section className="card flex flex-col p-6">
-          <div className="flex items-center justify-between gap-3">
+        <section className="card flex min-w-0 flex-col p-4 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="inline-flex items-center gap-2 text-sm font-medium text-ink">
               <AudioLines className="h-4 w-4 text-gold" />
               {statusText}
@@ -855,9 +851,9 @@ function LiveRecorder() {
 
           <LiveMeterAndClock ref={meterRef} phase={phase} micLabel={micLabel} diarizationNote={diarizationNote} />
 
-          <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5">
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 sm:mt-7">
             {(phase === "idle" || phase === "error") && (
-              <button type="button" className="btn btn-gold px-7 py-3 text-[0.95rem]" onClick={() => void start()}>
+              <button type="button" className="btn btn-gold px-7 py-3 text-[0.95rem]" disabled={!!recoverySession || !!recordedBlobRef.current} onClick={() => void start()}>
                 <Mic className="h-4 w-4" />
                 Start recording
               </button>
@@ -915,7 +911,7 @@ function LiveRecorder() {
               tone="error"
               className="mt-5"
               action={
-                <span className="flex gap-1.5">
+                <span className="flex flex-wrap gap-1.5">
                   {recordedBlobRef.current && (
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => recordedBlobRef.current && void uploadBlob(recordedBlobRef.current)}>
                       <RotateCcw className="h-3.5 w-3.5" />
@@ -955,7 +951,7 @@ function LiveRecorder() {
             </div>
           )}
 
-          <div className="mt-7 grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
+          <div className="mt-7 grid grid-cols-1 gap-4 border-t border-line pt-5 sm:grid-cols-2">
             <div>
               <label className="label" htmlFor="live-mic">
                 Microphone

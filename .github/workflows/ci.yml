@@ -49,3 +49,7 @@ jobs:
         run: |
           npm run typecheck
           npm run build
+      - name: Check desktop and mobile layouts
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:browser

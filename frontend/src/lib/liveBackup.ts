@@ -6,7 +6,7 @@
  */
 const DB_NAME = "voxai_live_backup";
 const STORE_NAME = "sessions";
-const ACTIVE_KEY = "active";
+// Older unscoped backups have no verifiable owner. Never assign them to a new login.
 
 export type LiveBackupSession = {
   id: string;
@@ -37,12 +37,12 @@ function openDb(): Promise<IDBDatabase | null> {
   });
 }
 
-export async function startLiveBackup(meta: Omit<LiveBackupSession, "id" | "chunks">): Promise<void> {
+export async function startLiveBackup(userId: string, meta: Omit<LiveBackupSession, "id" | "chunks">): Promise<void> {
   const db = await openDb();
   if (!db) return;
   return new Promise((resolve) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put({ id: ACTIVE_KEY, ...meta, chunks: [] });
+    tx.objectStore(STORE_NAME).put({ id: userId, ...meta, chunks: [] });
     tx.oncomplete = () => {
       db.close();
       resolve();
@@ -54,13 +54,13 @@ export async function startLiveBackup(meta: Omit<LiveBackupSession, "id" | "chun
   });
 }
 
-export async function appendLiveBackupChunk(chunk: Blob): Promise<void> {
+export async function appendLiveBackupChunk(userId: string, chunk: Blob): Promise<void> {
   const db = await openDb();
   if (!db) return;
   return new Promise((resolve) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
-    const getReq = store.get(ACTIVE_KEY);
+    const getReq = store.get(userId);
     getReq.onsuccess = () => {
       const record = getReq.result as LiveBackupSession | undefined;
       if (record) {
@@ -79,12 +79,12 @@ export async function appendLiveBackupChunk(chunk: Blob): Promise<void> {
   });
 }
 
-export async function loadLiveBackup(): Promise<LiveBackupSession | null> {
+export async function loadLiveBackup(userId: string): Promise<LiveBackupSession | null> {
   const db = await openDb();
   if (!db) return null;
   return new Promise((resolve) => {
     const tx = db.transaction(STORE_NAME, "readonly");
-    const req = tx.objectStore(STORE_NAME).get(ACTIVE_KEY);
+    const req = tx.objectStore(STORE_NAME).get(userId);
     req.onsuccess = () => {
       const val = req.result as LiveBackupSession | undefined;
       db.close();
@@ -97,12 +97,12 @@ export async function loadLiveBackup(): Promise<LiveBackupSession | null> {
   });
 }
 
-export async function clearLiveBackup(): Promise<void> {
+export async function clearLiveBackup(userId: string): Promise<void> {
   const db = await openDb();
   if (!db) return;
   return new Promise((resolve) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).delete(ACTIVE_KEY);
+    tx.objectStore(STORE_NAME).delete(userId);
     tx.oncomplete = () => {
       db.close();
       resolve();

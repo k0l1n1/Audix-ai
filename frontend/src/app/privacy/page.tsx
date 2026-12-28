@@ -11,9 +11,7 @@ export default function PrivacyPage() {
     <div className="min-h-screen bg-paper">
       <header className="border-b border-line/70 bg-paper/85">
         <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-3.5 sm:px-6">
-          <Link href="/" aria-label="VoxAI home">
-            <Logo />
-          </Link>
+          <Logo />
           <Link href="/" className="btn btn-subtle btn-sm">
             Back to home
           </Link>
@@ -55,8 +53,8 @@ export default function PrivacyPage() {
           <section className="card p-6">
             <h2 className="font-medium text-ink">Who processes it</h2>
             <p className="mt-2 text-sm leading-relaxed text-muted">
-              Processing depends on how the instance is configured. Local transcription and diarization run on
-              the VoxAI server. When an AI provider is configured, transcript text is sent to that provider for
+              Processing depends on how the instance is configured. Local models run on
+              the VoxAI server. Remote transcription sends audio to the configured provider. Other providers may receive transcript text for
               summaries, action items, translation, chat and embeddings. The dashboard shows when no AI model
               is configured.
             </p>
@@ -64,7 +62,7 @@ export default function PrivacyPage() {
           <section className="card p-6">
             <h2 className="font-medium text-ink">Your controls</h2>
             <p className="mt-2 text-sm leading-relaxed text-muted">
-              Download every record of your account as JSON from the dashboard, delete single recordings with
+              Download your account data as JSON (excluding audio) from the dashboard, delete single recordings with
               their audio, or delete your whole account and all recordings. Deletion removes the audio file and
               the database rows.
             </p>

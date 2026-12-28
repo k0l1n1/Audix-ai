@@ -61,6 +61,17 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
     }
   }, [rateIndex]);
 
+  const toggle = () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.error) audio.load();
+    if (audio.paused) {
+      void audio.play().catch(() => setError("Playback was blocked by the browser. Press play again."));
+    } else {
+      audio.pause();
+    }
+  };
+
   useImperativeHandle(
     ref,
     () => ({
@@ -80,15 +91,7 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
           void audio.play().catch(() => undefined);
         }
       },
-      togglePlay() {
-        const audio = audioRef.current;
-        if (!audio) return;
-        if (audio.paused) {
-          void audio.play().catch(() => setError("Playback was blocked by the browser. Press play again."));
-        } else {
-          audio.pause();
-        }
-      },
+      togglePlay: toggle,
       stepSpeed(delta: number) {
         setRateIndex((i) => (i + delta + RATES.length) % RATES.length);
       },
@@ -98,16 +101,6 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
     }),
     [total, duration],
   );
-
-  const toggle = () => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (audio.paused) {
-      void audio.play().catch(() => setError("Playback was blocked by the browser. Press play again."));
-    } else {
-      audio.pause();
-    }
-  };
 
   const onLoaded = () => {
     const audio = audioRef.current;
@@ -132,7 +125,7 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
       <button
         type="button"
         onClick={toggle}
-        disabled={Boolean(error)}
+        disabled={!streamUrl}
         className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-ink text-white transition-transform hover:scale-105 disabled:opacity-40"
         aria-label={playing ? "Pause audio" : "Play audio"}
         title="Play / Pause (Space)"
@@ -174,7 +167,7 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
                 }}
                 className="range relative z-10 w-full bg-transparent"
                 aria-label="Audio position"
-                disabled={Boolean(error)}
+                disabled={!streamUrl}
               />
             </div>
           </>
@@ -185,7 +178,7 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
         type="button"
         onClick={() => setRateIndex((i) => (i + 1) % RATES.length)}
         className="btn btn-subtle btn-sm shrink-0 tabular-nums"
-        aria-label="Playback speed"
+        aria-label={`Playback speed ${RATES[rateIndex]}×`}
         title="Playback speed ([ or ])"
       >
         <Volume2 className="h-3.5 w-3.5" />
@@ -203,7 +196,7 @@ export const AudioPlayer = forwardRef<AudioPlayerHandle, AudioPlayerProps>(funct
           setCurrent(t);
           onTimeRef.current?.(t);
         }}
-        onPlay={() => setPlaying(true)}
+        onPlay={() => { setError(null); setPlaying(true); }}
         onPause={() => setPlaying(false)}
         onEnded={() => setPlaying(false)}
         onError={() => setError("This audio file could not be played in your browser.")}

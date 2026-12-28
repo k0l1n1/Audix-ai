@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import Response
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.security import create_access_token, get_current_user, hash_password, verify_password
 from app.db.database import get_db
@@ -58,7 +58,18 @@ def export_account(
     db: Session = Depends(get_db),
 ) -> Response:
     """Data portability: download every record that belongs to the signed-in user."""
-    recordings = list(db.scalars(select(Recording).where(Recording.user_id == user.id)))
+    recordings = db.scalars(
+        select(Recording)
+        .where(Recording.user_id == user.id)
+        .options(
+            selectinload(Recording.speakers),
+            selectinload(Recording.segments),
+            selectinload(Recording.summary),
+            selectinload(Recording.action_items),
+            selectinload(Recording.messages),
+        )
+        .order_by(Recording.created_at, Recording.id)
+    )
     payload = {
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "user": {
@@ -80,11 +91,26 @@ def export_account(
                 "language": r.language,
                 "created_at": r.created_at.isoformat(),
                 "tags": r.tags,
+                "folder_id": r.folder_id,
+                "category": r.category,
+                "target_language": r.target_language,
+                "initial_prompt": r.initial_prompt,
+                "messages": [
+                    {
+                        "id": m.id,
+                        "role": m.role,
+                        "content": m.content,
+                        "citations": m.citations,
+                        "created_at": m.created_at.isoformat(),
+                    }
+                    for m in sorted(r.messages, key=lambda m: (m.created_at, m.id))
+                ],
                 "speakers": [
                     {"id": s.id, "label": s.speaker_label, "display_name": s.display_name} for s in r.speakers
                 ],
                 "segments": [
                     {
+                        "id": seg.id,
                         "start": seg.start_time,
                         "end": seg.end_time,
                         "text": seg.original_text,
@@ -109,6 +135,8 @@ def export_account(
                 ),
                 "action_items": [
                     {
+                        "id": a.id,
+                        "source_timestamp": a.source_timestamp,
                         "title": a.title,
                         "description": a.description,
                         "assigned_to": a.assigned_to,
@@ -142,8 +170,11 @@ def delete_account(
         try:
             if recording.audio_url:
                 storage.delete(recording.audio_url)
-        except Exception:  # noqa: BLE001 - keep deleting the account even if a file is already gone
-            pass
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Some audio could not be removed. Retry account deletion.",
+            ) from exc
         db.delete(recording)
     db.flush()
     db.delete(user)

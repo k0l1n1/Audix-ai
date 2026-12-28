@@ -39,12 +39,12 @@ export function AuthLayout({
             </span>
           </span>
           <span className="text-[1.05rem] font-semibold tracking-tight">
-            Vox<span className="text-gold">AI</span>
+            Vox<span className="text-gold-soft">AI</span>
           </span>
         </Link>
 
         <div className="relative">
-          <p className="eyebrow text-gold">Voice intelligence platform</p>
+          <p className="eyebrow text-gold-soft">Voice intelligence platform</p>
           <h2 className="mt-4 max-w-md font-display text-[2.4rem] leading-[1.1] tracking-tight">
             Every Conversation.
             <br />

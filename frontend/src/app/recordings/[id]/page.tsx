@@ -262,7 +262,7 @@ function RecordingDetailContent() {
     if (!rec) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
-      if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) {
+      if (event.defaultPrevented || target?.closest("input, textarea, select, button, a, dialog, [contenteditable]")) {
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -461,18 +461,22 @@ function RecordingDetailContent() {
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <button type="button" className="btn btn-ghost btn-sm sm:btn" onClick={() => void downloadAudio()} disabled={downloadingAudio}>
+            <button type="button" className="btn btn-ghost btn-sm sm:btn" aria-label="Download audio" onClick={() => void downloadAudio()} disabled={downloadingAudio}>
               {downloadingAudio ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
               <span className="hidden sm:inline">Audio</span>
             </button>
 
-            <div className="relative">
+            <div className="relative" onKeyDown={(event) => {
+              if (event.key === "Escape" && exportOpen) {
+                setExportOpen(false);
+                event.currentTarget.querySelector("button")?.focus();
+              }
+            }}>
               <button
                 type="button"
                 className="btn btn-primary btn-sm sm:btn"
                 onClick={() => setExportOpen((v) => !v)}
                 aria-expanded={exportOpen}
-                aria-haspopup="menu"
               >
                 {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
                 Export
@@ -487,14 +491,13 @@ function RecordingDetailContent() {
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: -4, scale: 0.98 }}
                       transition={{ duration: 0.15 }}
-                      className="card absolute right-0 z-40 mt-2 w-72 p-2 shadow-lift"
-                      role="menu"
+                      className="card absolute -left-14 z-40 mt-2 max-h-[60dvh] w-72 max-w-[calc(100vw-2rem)] overflow-y-auto p-2 shadow-lift sm:left-auto sm:right-0"
+                      role="group" aria-label="Export options"
                     >
                       {EXPORT_OPTIONS.map((option) => (
                         <button
                           key={option.format}
                           type="button"
-                          role="menuitem"
                           onClick={() => void runExport(option.format)}
                           disabled={exporting !== null}
                           className="flex w-full cursor-pointer items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-mist disabled:opacity-50"
@@ -649,7 +652,7 @@ function RecordingDetailContent() {
 
       {/* Tabs */}
       <div className="scroll-slim -mx-1 mb-5 flex gap-1 overflow-x-auto border-b border-line px-1" role="tablist" aria-label="Recording sections">
-        {tabs.map((item) => {
+        {tabs.map((item, index) => {
           const selected = tab === item.key;
           return (
             <button
@@ -657,6 +660,20 @@ function RecordingDetailContent() {
               type="button"
               role="tab"
               aria-selected={selected}
+              tabIndex={selected ? 0 : -1}
+              onKeyDown={(event) => {
+                const positions: Record<string, number> = {
+                  ArrowLeft: (index + tabs.length - 1) % tabs.length,
+                  ArrowRight: (index + 1) % tabs.length,
+                  Home: 0,
+                  End: tabs.length - 1,
+                };
+                const next = positions[event.key];
+                if (typeof next !== "number") return;
+                event.preventDefault();
+                setTab(tabs[next].key);
+                event.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
+              }}
               onClick={() => setTab(item.key)}
               className={`relative inline-flex shrink-0 cursor-pointer items-center gap-2 px-3.5 py-3 text-sm font-medium transition-colors ${
                 selected ? "text-ink" : "text-muted hover:text-ink"

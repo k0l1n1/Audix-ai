@@ -1,7 +1,6 @@
 "use client";
 
-import { useEffect, type ReactNode } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 
 export function Modal({
@@ -19,49 +18,43 @@ export function Modal({
   children: ReactNode;
   maxWidth?: string;
 }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+
   useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    dialog.showModal();
+    dialog.querySelector<HTMLElement>("[data-initial-focus]")?.focus();
+    return () => dialog.close();
+  }, [open]);
 
   return (
-    <AnimatePresence>
+    <dialog
+      ref={dialogRef}
+      aria-label={title}
+      className={`m-auto w-[calc(100%-2rem)] ${maxWidth} overflow-visible rounded-[1.25rem] bg-transparent text-ink backdrop:bg-ink/35 backdrop:backdrop-blur-sm`}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
       {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6">
-          <motion.div
-            className="absolute inset-0 bg-ink/35 backdrop-blur-[3px]"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={onClose}
-          />
-          <motion.div
-            className={`card relative z-10 max-h-[90vh] w-full ${maxWidth} overflow-y-auto p-6 shadow-lift`}
-            initial={{ opacity: 0, y: 14, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.98 }}
-            transition={{ type: "spring", stiffness: 320, damping: 28 }}
-            role="dialog"
-            aria-modal="true"
-            aria-label={title}
-          >
-            <div className="mb-5 flex items-start justify-between gap-4">
-              <div>
-                <h2 className="section-title">{title}</h2>
-                {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
-              </div>
-              <button type="button" onClick={onClose} className="btn btn-subtle btn-icon" aria-label="Close dialog">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            {children}
-          </motion.div>
+        <div className="card max-h-[90dvh] overflow-y-auto overscroll-contain p-5 shadow-lift sm:p-6">
+        <div className="mb-5 flex items-start justify-between gap-4">
+          <div>
+            <h2 className="section-title">{title}</h2>
+            {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
+          </div>
+          <button type="button" onClick={onClose} className="btn btn-subtle btn-icon" aria-label="Close dialog">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        {children}
         </div>
       )}
-    </AnimatePresence>
+    </dialog>
   );
 }

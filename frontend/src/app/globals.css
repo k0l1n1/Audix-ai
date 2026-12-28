@@ -284,3 +284,7 @@ html {
     transition: none !important;
   }
 }
+
+html:has(dialog[open]) {
+  overflow: hidden;
+}

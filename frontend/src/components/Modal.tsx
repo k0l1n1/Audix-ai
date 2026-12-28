@@ -43,16 +43,16 @@ export function Modal({
     >
       {open && (
         <div className="card max-h-[90dvh] overflow-y-auto overscroll-contain p-5 shadow-lift sm:p-6">
-        <div className="mb-5 flex items-start justify-between gap-4">
-          <div>
-            <h2 className="section-title">{title}</h2>
-            {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
+          <div className="mb-5 flex items-start justify-between gap-4">
+            <div>
+              <h2 className="section-title">{title}</h2>
+              {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
+            </div>
+            <button type="button" onClick={onClose} className="btn btn-subtle btn-icon" aria-label="Close dialog">
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <button type="button" onClick={onClose} className="btn btn-subtle btn-icon" aria-label="Close dialog">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        {children}
+          {children}
         </div>
       )}
     </dialog>

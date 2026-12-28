@@ -16,6 +16,7 @@ import {
   Sparkles,
   Upload,
 } from "lucide-react";
+import { AccountControls } from "@/components/AccountControls";
 import { AppShell } from "@/components/AppShell";
 import { Notice } from "@/components/Notice";
 import { PageHeader } from "@/components/PageHeader";
@@ -345,6 +346,8 @@ function DashboardContent() {
           </div>
         )}
       </section>
+
+      <AccountControls />
 
       <UploadDialog
         open={uploadOpen}

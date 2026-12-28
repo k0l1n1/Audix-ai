@@ -164,10 +164,11 @@ const LiveTranscriptPanel = memo(function LiveTranscriptPanel({
   phase: Phase;
   languageDisplay: string;
 }) {
-  const endRef = useRef<HTMLDivElement | null>(null);
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const panel = transcriptRef.current;
+    if (panel) panel.scrollTop = panel.scrollHeight;
   }, [segments]);
 
   return (
@@ -197,7 +198,7 @@ const LiveTranscriptPanel = memo(function LiveTranscriptPanel({
         </div>
       )}
 
-      <div className="scroll-slim mt-4 max-h-[430px] min-h-[260px] flex-1 space-y-1.5 overflow-y-auto pr-1">
+      <div ref={transcriptRef} className="scroll-slim mt-4 max-h-[430px] min-h-[260px] flex-1 space-y-1.5 overflow-y-auto pr-1">
         {segments.length === 0 ? (
           <div className="flex h-full min-h-[240px] flex-col items-center justify-center rounded-2xl border border-dashed border-line bg-paper px-6 text-center">
             <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gold-soft text-gold-strong">
@@ -233,7 +234,6 @@ const LiveTranscriptPanel = memo(function LiveTranscriptPanel({
             </div>
           ))
         )}
-        <div ref={endRef} />
       </div>
 
       {phase === "paused" && (

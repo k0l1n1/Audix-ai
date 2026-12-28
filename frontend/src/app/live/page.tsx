@@ -141,7 +141,7 @@ const LiveMeterAndClock = forwardRef<MeterHandle, { phase: Phase; micLabel: stri
           <p className="font-display text-6xl leading-none tracking-tight tabular-nums text-ink" aria-live="off">
             {formatClock(elapsedMs / 1000)}
           </p>
-          <p className="mt-3 truncate text-xs text-muted">
+          <p className="mt-3 break-words text-xs leading-relaxed text-muted">
             {micLabel ? `Microphone: ${micLabel}` : "Microphone is off"}
             <span className="mx-2 text-faint">·</span>
             <Users className="mr-1 inline h-3 w-3 text-faint" />
@@ -171,8 +171,8 @@ const LiveTranscriptPanel = memo(function LiveTranscriptPanel({
   }, [segments]);
 
   return (
-    <section className="card flex min-h-[420px] flex-col p-6">
-      <div className="flex items-center justify-between gap-3">
+    <section className="card flex min-h-[420px] min-w-0 flex-col p-4 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="section-title text-xl">Live transcript</h2>
           <p className="mt-1 text-xs text-muted">
@@ -832,10 +832,10 @@ function LiveRecorder() {
         </Notice>
       )}
 
-      <div className="grid gap-5 lg:grid-cols-[1.05fr_0.95fr]">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)]">
         {/* Capture card */}
-        <section className="card flex flex-col p-6">
-          <div className="flex items-center justify-between gap-3">
+        <section className="card flex min-w-0 flex-col p-4 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="inline-flex items-center gap-2 text-sm font-medium text-ink">
               <AudioLines className="h-4 w-4 text-gold" />
               {statusText}
@@ -955,7 +955,7 @@ function LiveRecorder() {
             </div>
           )}
 
-          <div className="mt-7 grid gap-4 border-t border-line pt-5 sm:grid-cols-2">
+          <div className="mt-7 grid grid-cols-1 gap-4 border-t border-line pt-5 sm:grid-cols-2">
             <div>
               <label className="label" htmlFor="live-mic">
                 Microphone

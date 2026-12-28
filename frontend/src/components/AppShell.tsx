@@ -46,6 +46,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!searchOpen && document.querySelector("dialog[open]")) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setSearchOpen((open) => !open);
@@ -53,7 +54,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [searchOpen]);
 
   useEffect(() => {
     if (!searchOpen) return;
@@ -65,6 +66,8 @@ export function AppShell({ children }: { children: ReactNode }) {
       return;
     }
     let cancelled = false;
+    setMatches([]);
+    setSearchError(null);
     setSearching(true);
     const timer = window.setTimeout(() => {
       api
@@ -145,6 +148,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <Link
                 key={item.href}
                 href={item.href}
+                aria-current={active ? "page" : undefined}
                 className={`group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${
                   active ? "bg-ink text-white shadow-soft" : "text-muted hover:bg-mist hover:text-ink"
                 }`}
@@ -197,13 +201,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </header>
 
-      <main className="min-h-screen px-4 pb-28 pt-6 sm:px-6 lg:pb-14 lg:pl-64 lg:pr-8 lg:pt-10">
+      <main className="min-h-screen px-4 pb-28 pt-6 sm:px-6 lg:pb-14 lg:pl-72 lg:pr-8 lg:pt-10">
         <div className="mx-auto w-full max-w-5xl">{children}</div>
       </main>
 
       {/* Mobile bottom nav */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-line bg-white/95 px-4 py-2 backdrop-blur lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-line bg-white/95 px-1 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur lg:hidden"
         aria-label="Main navigation"
       >
         {NAV.map((item) => {
@@ -214,6 +218,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <Link
               key={item.href}
               href={item.href}
+                aria-current={active ? "page" : undefined}
               className={`flex flex-col items-center gap-1 rounded-xl px-3 py-1.5 text-[0.66rem] font-medium transition-colors ${
                 active ? "text-ink" : "text-faint"
               }`}
@@ -225,7 +230,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               ) : (
                 <Icon className={`h-[18px] w-[18px] ${active ? "text-gold" : ""}`} />
               )}
-              {item.label.split(" ")[0]}
+              {isLive ? "Live" : item.href === "/tasks" ? "Tasks" : item.label}
             </Link>
           );
         })}
@@ -242,7 +247,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="relative">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" />
             <input
-              autoFocus
+              data-initial-focus
+              aria-label="Search meetings"
               className="input pl-10"
               placeholder="Search decisions, people, topics, or exact quotes…"
               value={query}

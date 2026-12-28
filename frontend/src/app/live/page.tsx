@@ -7,7 +7,6 @@ import { useRouter } from "next/navigation";
 import {
   AudioLines,
   Bookmark,
-  Circle,
   Languages,
   Loader2,
   Mic,
@@ -135,10 +134,10 @@ const LiveMeterAndClock = forwardRef<MeterHandle, { phase: Phase; micLabel: stri
 
     return (
       <>
-        <div className="mt-6">
+        <div className="mt-2 sm:mt-6">
           <Waveform levels={levels} active={phase === "recording"} bars={BARS} />
         </div>
-        <div className="mt-5 text-center">
+        <div className="mt-2 text-center sm:mt-5">
           <p className="font-display text-6xl leading-none tracking-tight tabular-nums text-ink" aria-live="off">
             {formatClock(elapsedMs / 1000)}
           </p>
@@ -771,7 +770,7 @@ function RecorderSession({ userId }: { userId: string }) {
   }, [phase]);
 
   const wsLabel: Record<WsStatus, string> = {
-    closed: "Offline",
+    closed: active ? "Offline" : "Standby",
     connecting: "Connecting…",
     open: "Live",
     reconnecting: "Reconnecting…",
@@ -779,8 +778,8 @@ function RecorderSession({ userId }: { userId: string }) {
 
   const diarizationNote =
     health && (health.ai.diarization_active === false || health.ai.diarization_provider.toLowerCase() === "none")
-      ? "Speaker detection: single speaker (pyannote not configured)"
-      : "Speaker detection: runs after you stop";
+      ? "Single speaker mode"
+      : "Speakers are identified after you stop";
 
   const languageDisplay =
     language !== "auto"
@@ -794,13 +793,7 @@ function RecorderSession({ userId }: { userId: string }) {
       <PageHeader
         eyebrow="Live session"
         title="Capture a conversation"
-        subtitle="VoxAI listens in short overlapping windows, writes the transcript as you speak, then runs speaker detection, summaries and action items when you stop."
-        actions={
-          <span className="chip chip-gold">
-            <Circle className={`h-2 w-2 fill-current ${phase === "recording" ? "animate-pulse-dot" : ""}`} />
-            {statusText}
-          </span>
-        }
+        subtitle="Read the transcript as you speak. Stop to save and analyse the recording."
       />
 
       {recoverySession && (phase === "idle" || phase === "error") && (
@@ -826,14 +819,12 @@ function RecorderSession({ userId }: { userId: string }) {
 
       {phase === "recording" || phase === "paused" ? (
         <Notice tone="warning" className="mb-5">
-          <span className="font-semibold">Recording in progress.</span> Make sure everyone in the conversation knows
-          it is being recorded. Press <kbd className="rounded bg-white/70 px-1.5 py-0.5 text-[0.7rem]">B</kbd> to
+          <span className="font-semibold">{phase === "paused" ? "Recording paused." : "Recording in progress."}</span> Record only with consent. Press <kbd className="rounded bg-white/70 px-1.5 py-0.5 text-[0.7rem]">B</kbd> to
           bookmark a key moment.
         </Notice>
       ) : (
         <Notice tone="info" className="mb-5">
-          VoxAI shows a clear recording indicator whenever the microphone is on. Audio is buffered locally in IndexedDB
-          as a crash safeguard until uploaded.
+          Get everyone’s consent before recording. This browser keeps a recovery copy until upload.
         </Notice>
       )}
 
@@ -860,7 +851,7 @@ function RecorderSession({ userId }: { userId: string }) {
 
           <LiveMeterAndClock ref={meterRef} phase={phase} micLabel={micLabel} diarizationNote={diarizationNote} />
 
-          <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5">
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 sm:mt-7">
             {(phase === "idle" || phase === "error") && (
               <button type="button" className="btn btn-gold px-7 py-3 text-[0.95rem]" disabled={!!recoverySession || !!recordedBlobRef.current} onClick={() => void start()}>
                 <Mic className="h-4 w-4" />

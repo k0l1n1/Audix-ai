@@ -33,7 +33,15 @@ for (const width of [320, 1280]) {
         json: { ai: { diarization_active: false, diarization_provider: "none" } },
       }));
       await page.goto("/live");
-      await expect(page.getByText(/single speaker/)).toBeVisible();
+      const start = page.getByRole("button", { name: "Start recording" });
+      await expect(start).toBeVisible();
+      await expect(page.getByText(/single speaker/i)).toBeVisible();
+      await expect(start).toBeInViewport({ ratio: 1 });
+      if (width < 1024) {
+        const button = await start.boundingBox();
+        const nav = await page.getByRole("navigation", { name: "Main navigation" }).boundingBox();
+        expect(button!.y + button!.height).toBeLessThan(nav!.y);
+      }
       await checkPage(page);
       const trigger = page.getByRole("button", { name: /Quick search|Search all meetings/ });
       await trigger.click();

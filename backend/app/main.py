@@ -29,8 +29,6 @@ logger = logging.getLogger("voxai")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if settings.environment == "production" and settings.jwt_secret in {"dev-secret-change-me", "replace-with-a-long-random-string", ""}:
-        raise RuntimeError("Set a strong JWT_SECRET before running in production.")
     init_db()
     try:
         from app.services.worker import recover_pending_recordings

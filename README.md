@@ -171,7 +171,7 @@ All settings live in environment variables (see [`.env.example`](.env.example)).
 | Variable | Default | Purpose |
 |---|---|---|
 | `DATABASE_URL` | SQLite file in `backend/data/` | Use `postgresql+psycopg://…` for Supabase Postgres |
-| `JWT_SECRET` | dev value | **Change in production** (the app refuses to start in production with the default) |
+| `JWT_SECRET` | random per process in development | Set a strong random value of at least 32 bytes outside development and test. Configure a stable value to keep sessions across restarts or share them between workers. |
 | `FRONTEND_ORIGIN` | `http://localhost:3000` | CORS origin |
 | `STORAGE_BACKEND` | `local` | `local` or `supabase` |
 | `UPLOAD_DIR` | `backend/data/uploads` | Local audio folder |

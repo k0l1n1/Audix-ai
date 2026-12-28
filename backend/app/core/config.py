@@ -1,6 +1,7 @@
 """Application settings. Every value comes from environment variables."""
 from __future__ import annotations
 
+import secrets
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -148,6 +149,13 @@ class Settings(BaseSettings):
     ffprobe_bin: str = "ffprobe"
 
     def model_post_init(self, __context: object) -> None:  # noqa: D401
+        self.environment = self.environment.strip().lower()
+        if self.jwt_secret.strip() in {"", "dev-secret-change-me", "replace-with-a-long-random-string"}:
+            if self.environment not in {"development", "test"}:
+                raise ValueError("Configure JWT_SECRET outside development and test.")
+            self.jwt_secret = secrets.token_urlsafe(48)
+        if self.environment not in {"development", "test"} and len(self.jwt_secret.strip().encode()) < 32:
+            raise ValueError("JWT_SECRET must contain at least 32 bytes.")
         if not self.database_url:
             self.database_url = _default_database_url()
         if not self.upload_dir:

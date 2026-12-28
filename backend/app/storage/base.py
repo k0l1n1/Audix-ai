@@ -204,7 +204,9 @@ class SupabaseStorage(StorageBackend):
         return _gen()
 
     def delete(self, key: str) -> None:
-        get_http_client().delete(self._object_url(key), headers=self.headers, timeout=60)
+        response = get_http_client().delete(self._object_url(key), headers=self.headers, timeout=60)
+        if response.status_code >= 300 and response.status_code != 404:
+            raise StorageError("Could not delete stored audio")
 
     @contextmanager
     def local_path(self, key: str) -> Iterator[Path]:

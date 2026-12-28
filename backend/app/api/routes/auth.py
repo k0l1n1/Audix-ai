@@ -170,8 +170,11 @@ def delete_account(
         try:
             if recording.audio_url:
                 storage.delete(recording.audio_url)
-        except Exception:  # noqa: BLE001 - keep deleting the account even if a file is already gone
-            pass
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Some audio could not be removed. Retry account deletion.",
+            ) from exc
         db.delete(recording)
     db.flush()
     db.delete(user)

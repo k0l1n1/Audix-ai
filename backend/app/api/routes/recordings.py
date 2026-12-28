@@ -423,8 +423,8 @@ def delete_recording(
     try:
         if recording.audio_url:
             get_storage().delete(recording.audio_url)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Could not delete audio object %s: %s", recording.audio_url, exc)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Could not remove audio. Retry deletion.") from exc
     db.delete(recording)
     db.commit()
     return MessageResponse(message="Recording deleted.")

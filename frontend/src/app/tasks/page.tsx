@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   ArrowUpRight,
@@ -49,26 +49,23 @@ function TasksContent() {
     return () => window.clearTimeout(timer);
   }, [search]);
 
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const data = await api.listAllActionItems({
-        status: statusFilter || undefined,
-        priority: priority || undefined,
-        q: debounced || undefined,
-      });
-      setItems(data);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not load action items.");
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter, priority, debounced]);
-
   useEffect(() => {
+    let cancelled = false;
     setLoading(true);
-    void load();
-  }, [load]);
+    setError(null);
+    api.listAllActionItems({
+      status: statusFilter || undefined,
+      priority: priority || undefined,
+      q: debounced || undefined,
+    }).then((data) => {
+      if (!cancelled) setItems(data);
+    }).catch((err) => {
+      if (!cancelled) setError(err instanceof ApiError ? err.message : "Could not load action items.");
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [statusFilter, priority, debounced]);
 
   const toggle = async (item: GlobalActionItem) => {
     setBusyId(item.id);
@@ -91,6 +88,7 @@ function TasksContent() {
   };
 
   const remove = async (item: GlobalActionItem) => {
+    if (!window.confirm(`Delete “${item.title}”? This cannot be undone.`)) return;
     setBusyId(item.id);
     setError(null);
     try {
@@ -137,6 +135,7 @@ function TasksContent() {
           ).map((opt) => (
             <button
               key={opt.label}
+              aria-pressed={statusFilter === opt.value}
               type="button"
               onClick={() => setStatusFilter(opt.value)}
               className={`chip cursor-pointer transition-colors ${statusFilter === opt.value ? "chip-gold" : "hover:border-gold"}`}

@@ -88,3 +88,21 @@ def test_account_delete_removes_data(client, auth, wav_bytes):
     upload_recording(client, auth, wav_bytes)
     assert client.delete("/api/auth/account", headers=auth).status_code == 200
     assert client.get("/api/auth/me", headers=auth).status_code == 401
+
+
+def test_export_preserves_chat_and_citations(client, auth, other_auth, wav_bytes):
+    from app.db.database import SessionLocal
+    from app.db.models import ConversationMessage
+
+    recording = upload_recording(client, auth, wav_bytes)
+    with SessionLocal() as db:
+        db.add(ConversationMessage(
+            recording_id=recording["id"], role="assistant",
+            content="Pilot plan", citations=[{"start": 3}],
+        ))
+        db.commit()
+    export = client.get("/api/auth/export", headers=auth).json()
+    message, = export["recordings"][0]["messages"]
+    assert message["content"] == "Pilot plan"
+    assert message["citations"] == [{"start": 3}]
+    assert "Pilot plan" not in client.get("/api/auth/export", headers=other_auth).text

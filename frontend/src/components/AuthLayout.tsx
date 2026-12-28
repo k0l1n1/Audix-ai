@@ -39,7 +39,7 @@ export function AuthLayout({
             </span>
           </span>
           <span className="text-[1.05rem] font-semibold tracking-tight">
-            Vox<span className="text-gold">AI</span>
+            Vox<span className="text-gold-soft">AI</span>
           </span>
         </Link>
 

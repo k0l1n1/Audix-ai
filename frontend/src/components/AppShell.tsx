@@ -119,7 +119,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-line bg-white/80 px-5 py-6 backdrop-blur lg:flex">
         <div className="px-1.5">
-          <Logo />
+          <Logo href="/dashboard" />
         </div>
         <p className="mt-2 px-1.5 text-[0.72rem] leading-relaxed text-faint">
           Every Conversation. Intelligently Understood.
@@ -178,7 +178,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {/* Mobile top bar */}
       <header className="sticky top-0 z-30 flex items-center justify-between border-b border-line bg-paper/90 px-4 py-3 backdrop-blur lg:hidden">
-        <Logo />
+        <Logo href="/dashboard" />
         <div className="flex items-center gap-2">
           <button
             type="button"

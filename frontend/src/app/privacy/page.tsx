@@ -11,9 +11,7 @@ export default function PrivacyPage() {
     <div className="min-h-screen bg-paper">
       <header className="border-b border-line/70 bg-paper/85">
         <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-3.5 sm:px-6">
-          <Link href="/" aria-label="VoxAI home">
-            <Logo />
-          </Link>
+          <Logo />
           <Link href="/" className="btn btn-subtle btn-sm">
             Back to home
           </Link>

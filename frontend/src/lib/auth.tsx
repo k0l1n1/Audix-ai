@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
-import { api, tokenStore } from "./api";
+import { api, tokenStore, TOKEN_KEY } from "./api";
 import type { User } from "./types";
 
 type AuthContextValue = {
@@ -38,6 +38,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refresh();
+    const sync = (event: StorageEvent) => {
+      if (event.key === TOKEN_KEY || event.key === null) window.location.reload();
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
   }, [refresh]);
 
   const login = useCallback(async (email: string, password: string) => {

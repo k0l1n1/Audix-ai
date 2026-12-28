@@ -209,7 +209,8 @@ class SupabaseStorage(StorageBackend):
     @contextmanager
     def local_path(self, key: str) -> Iterator[Path]:
         suffix = Path(key).suffix or ".bin"
-        tmp = Path(tempfile.mkstemp(prefix="voxai_", suffix=suffix)[1])
+        with tempfile.NamedTemporaryFile(prefix="voxai_", suffix=suffix, delete=False) as handle:
+            tmp = Path(handle.name)
         try:
             with get_http_client().stream("GET", self._object_url(key), headers=self.headers, timeout=180) as res:
                 if res.status_code >= 300:

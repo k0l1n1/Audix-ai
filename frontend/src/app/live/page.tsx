@@ -22,6 +22,7 @@ import {
 import { AppShell } from "@/components/AppShell";
 import { Notice } from "@/components/Notice";
 import { PageHeader } from "@/components/PageHeader";
+import { useAuth } from "@/lib/auth";
 import { Waveform } from "@/components/Waveform";
 import { ApiError, WS_URL, api, tokenStore } from "@/lib/api";
 import { LANGUAGES, TARGET_LANGUAGES, formatClock, languageLabel } from "@/lib/format";
@@ -256,6 +257,11 @@ export default function LivePage() {
 }
 
 function LiveRecorder() {
+  const { user } = useAuth();
+  return user ? <RecorderSession key={user.id} userId={user.id} /> : null;
+}
+
+function RecorderSession({ userId }: { userId: string }) {
   const router = useRouter();
 
   const [phase, setPhase] = useState<Phase>("idle");
@@ -322,12 +328,12 @@ function LiveRecorder() {
     LiveCapture.listMicrophones()
       .then(setDevices)
       .catch(() => undefined);
-    loadLiveBackup()
+    loadLiveBackup(userId)
       .then((backup) => {
         if (backup) setRecoverySession(backup);
       })
       .catch(() => undefined);
-  }, []);
+  }, [userId]);
 
   // Warn before leaving while recording.
   useEffect(() => {
@@ -566,7 +572,7 @@ function LiveRecorder() {
       },
       onLevel: (lvl) => meterRef.current?.pushLevel(lvl),
       onChunk: (chunk) => {
-        void appendLiveBackupChunk(chunk);
+        void appendLiveBackupChunk(userId, chunk);
       },
       onRecorderError: (message) => setWarning(message),
     });
@@ -584,7 +590,7 @@ function LiveRecorder() {
     activeRef.current = true;
     setRecoverySession(null);
     void refreshDevices();
-    void startLiveBackup({
+    void startLiveBackup(userId, {
       mimeType: capture.recorderMime || "audio/webm",
       title: title.trim(),
       language,
@@ -637,7 +643,7 @@ function LiveRecorder() {
         targetLanguage: chosenTarget || undefined,
         initialPrompt: initialPrompt.trim() || undefined,
       });
-      await clearLiveBackup();
+      await clearLiveBackup(userId);
       if (segmentsRef.current.length > 0 && typeof window !== "undefined") {
         try {
           window.sessionStorage.setItem(
@@ -718,13 +724,13 @@ function LiveRecorder() {
   };
 
   const discardBackup = async () => {
-    await clearLiveBackup();
+    await clearLiveBackup(userId);
     setRecoverySession(null);
   };
 
   const discard = () => {
     void abortRecording().then(() => {
-      void clearLiveBackup();
+      void clearLiveBackup(userId);
       setError(null);
       setPhase("idle");
     });
